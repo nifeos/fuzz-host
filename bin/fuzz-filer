@@ -197,9 +197,9 @@ DRIVERS = {
 }
 # A window's row is written when the window ends, and its `ms` counts from just after the supervisor
 # names its log, in whole seconds, so the row's `utc` less its `ms` is the log's start time or up to
-# a few seconds after it (0 to 2 s on the fuzz host). Two windows can share a first seed: two slots
-# whose seeds meet, or a slot and a CI replay. When the rows of one seed disagree, the log's own row
-# is the one whose start lies this many seconds after the log's name, or fewer.
+# a few seconds after it (0 to 2 s on the fuzz host). Two windows can share a first seed when two
+# slots' seeds meet. When the rows of one seed disagree, the log's own row is the one whose start
+# lies this many seconds after the log's name, or fewer.
 ROW_START_SLACK = 60
 # The supervisor's `ask`: the seed count a window is built with.
 WINDOW_SEEDS = 1000000
