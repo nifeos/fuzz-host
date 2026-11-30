@@ -15,11 +15,6 @@ window's log into its held directory, `$NIFE_FUZZ_HOME/state/held/`, mode 0700, 
 an agent, files each held finding as a private security advisory on nifeos/nife, and that a fix lane
 reads the advisory and never the held directory. `fuzz-filer` is that program.
 
-The supervisor also replays a red shard of nife's CI fuzz job (`continuous-fuzz.sh --replay`) and
-holds a reproduction the same way, with the slot `replay` in its row. The filer files it like any
-held window. A clean replay's `replay-clean` row is neither a finding nor a refusal. The selftest
-holds both.
-
 ## What it does
 
 `fuzz-filer run`, started by `fuzz-filer.timer` every 30 minutes:
@@ -98,11 +93,11 @@ to file it, or `suppress` to set it aside.
 A held log is named `<YYYYMMDDTHHMMSSZ>-<first seed>.log`, the UTC time its window started and its
 first seed. Its row is a line of `windows.tsv` of eight tab-separated fields (`utc`, `driver`,
 `slot`, `first`, `ran`, `ms`, `status`, `commit`) whose `first` equals the name's seed and whose
-`status` is a `held-` class. Two windows can share a first seed: two slots whose seed ranges meet,
-or a slot and a CI replay. When the rows of a seed disagree on driver, commit or class, the time
-decides: a row is written when its window ends, and its `ms` counts from just after the log is
-named, so the log's own row is the one whose `utc` less its `ms` lies from 0 to 60 seconds after
-the time in the log's name (0 to 2 seconds on the fuzz host). The filer refuses a log when:
+`status` is a `held-` class. Two windows can share a first seed when two slots' seed ranges meet.
+When the rows of a seed disagree on driver, commit or class, the time decides: a row is written
+when its window ends, and its `ms` counts from just after the log is named, so the log's own row is
+the one whose `utc` less its `ms` lies from 0 to 60 seconds after the time in the log's name (0 to
+2 seconds on the fuzz host). The filer refuses a log when:
 
 - no such row exists (`windows.tsv holds no held row for it`): the row was never written, was
   removed, or `windows.tsv` was replaced or truncated since the log was held;
