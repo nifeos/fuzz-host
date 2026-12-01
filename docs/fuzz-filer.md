@@ -116,17 +116,23 @@ person's install, so each one has a reviewer, a commit and a reason in git. One 
 fields separated by tabs:
 
 ```
-<signature short form>	suppress|file	<scope>	<YYYY-MM-DD>	<reason>
+<signature short form>	suppress|file|archive	<scope>	<YYYY-MM-DD>	<reason>
 ```
 
 - `suppress`: the cause is never filed, its logs never cover a cause, and `fuzz-filer archive`
   moves them out of the held directory. For a false positive whose fix has landed, or an
   infrastructure failure.
 - `file`: a parked cause (budget or hang) is filed like any other.
+- `archive`: for a cause that is already filed, whose advisory is closed and whose fix has landed.
+  `fuzz-filer archive` moves the in-scope held logs of the signature aside, so the daily report
+  stops counting them. It never changes what is filed or the ledger: the cause stays covered by its
+  advisory. The scope is required (`started-before=` or `commits=`, never `any`), and a log outside
+  it stays held. A rule for a signature the ledger does not show as filed (a cause line, or a filed
+  finding carrying the signature) refuses the run, as any unreadable rule does.
 - The scope says which logs of the signature the rule covers: `started-before=<UTC>` (logs whose
   window started before then, read from the log's name), or `commits=<commit>[,<commit>...]` (logs
   whose window ran at one of them, read from `windows.tsv`). `file` may also say `any`. A
-  suppression cannot: it always ends, so a log of the same signature from a later window is a new
+  suppression or an archive cannot: it always ends, so a log of the same signature from a later window is a new
   cause. For a false positive, `started-before=` is the time the host took the fix, and a later log
   of that shape is filed, because it is not the false positive.
 - The date is the day the rule was written, and the reason says why, and names what fixed it, if
@@ -135,18 +141,20 @@ fields separated by tabs:
 
 The file is public. A rule names a signature's short form, a scope and a reason, and nothing a held
 log holds: no seed, message, source file or input. A cause that may be a real finding never gets a
-suppress rule; that is what its advisory is for. To write one, run the dry run on the host, which
+suppress rule; that is what its advisory is for, and once the advisory is closed and the fix has
+landed, an archive rule tidies the held directory. To write one, run the dry run on the host, which
 prints each cause's short form, kind and count, and open a pull request here with the rule. After it
 merges, install the file and archive with `fuzz-host-install-rules` ([Install a merged rules
 change](#install-a-merged-rules-change)).
 
 ### Archive
 
-`fuzz-filer archive` moves every held log a suppress rule covers, each copy under every name, from
+`fuzz-filer archive` moves every held log a suppress rule covers, and every in-scope held log of a
+cause an archive rule names, each copy under every name, from
 `state/held/` to `state/archived/<signature>/` (mode 0700, made if missing) under the same name, so
 nife's daily report, which counts the held directory, stops counting it. `--dry-run` prints what
-would move and moves nothing. It never overwrites an archived log, reads no token, sends nothing and
-writes no ledger. It also names each rule that matches no held log, so a person can retire it.
+would move and moves nothing. It never overwrites an archived log, reads the ledger (to check archive rules) and no token,
+sends nothing and writes no ledger. It also names each rule that matches no held log, so a person can retire it.
 
 A person runs it as the fuzz account (below). `fuzz-filer.service` never does: its `ProtectHome=read-only`
 keeps the timer from writing the fuzz account's home, and archiving there would need that relaxed.

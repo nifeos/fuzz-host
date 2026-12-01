@@ -7,9 +7,12 @@
 # One rule a line, five fields separated by tabs:
 #   signature   12 hexadecimal digits, as `fuzz-filer run --dry-run` prints it
 #   action      suppress (never filed; `fuzz-filer archive` moves its logs aside)
-#               or file (filed although its kind, budget or hang, is parked)
+#               file (filed although its kind, budget or hang, is parked)
+#               or archive (a cause already filed, its advisory closed and its fix landed;
+#               `fuzz-filer archive` moves the in-scope held logs aside and filing never
+#               changes; refused for a signature the ledger does not show as filed)
 #   scope       started-before=<YYYY-MM-DDTHH:MM:SSZ> or commits=<commit>[,<commit>...];
-#               any is allowed for file alone, so every suppression ends
+#               any is allowed for file alone, so every suppression and archive ends
 #   date        the UTC date the rule was written, YYYY-MM-DD
 #   reason      printable ASCII: why, and what fixed it (a pull request), if anything
 #
@@ -40,3 +43,4 @@ dbb3bbecbf5d	suppress	started-before=2026-12-08T00:00:00Z	2026-11-26	infrastruct
 85600dacd7d5	suppress	started-before=2026-11-05T00:00:00Z	2026-11-22	infrastructure: QEMU stopped by a signal from outside the guest, on three slots in one minute; not a hang
 edd8cae271b3	suppress	started-before=2026-11-05T00:00:00Z	2026-11-22	infrastructure: QEMU stopped by a signal from outside the guest, on three slots in one minute; not a hang
 1bdcfa9ffd59	suppress	started-before=2026-12-08T00:00:00Z	2026-11-29	host starved under nested virtualization (kernel tick 72 to 90 Hz); two investigations and every replay found no kernel defect; nifeos/nife#4156
+870aca76c47b	archive	started-before=2026-11-05T00:00:00Z	2026-12-01	The cause was filed, its advisory is closed and its fix landed in nifeos/nife#3193; logs of this shape from windows that started later are not covered.
