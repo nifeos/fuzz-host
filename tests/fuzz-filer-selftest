@@ -1509,10 +1509,11 @@ def volatile_parts_and_refusals(tmp, mini, finding):
 
 
 def replayed_ci_shard(mini):
-    """21. A red CI shard that nife's supervisor replayed (`continuous-fuzz.sh --replay`). Its row
-    carries the slot `replay`, its log's first line names the CI shard and no slot, and a clean
-    replay leaves a `replay-clean` row. The held replay files like any window, from its own row
-    and log; the clean row is neither a finding nor a refusal. Every seed here is invented."""
+    """21. A row whose slot is not a number (`replay`), a log whose first line names a CI shard and
+    no slot, and a row whose status is not a `held-` class (`replay-clean`). nife's supervisor no
+    longer writes any of them, but an older `windows.tsv` or held directory can still hold them.
+    The held log files like any window, from its own row and log; the other row is neither a
+    finding nor a refusal. Every seed here is invented."""
     e = mini("r1", [])
     first, seed, clean_first = "1234500000", "1234500007", "1234400000"
     with open(os.path.join(e.home, "state", "windows.tsv"), "a") as w:
