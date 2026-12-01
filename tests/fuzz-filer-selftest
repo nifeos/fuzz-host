@@ -32,7 +32,9 @@ a stub on 127.0.0.1. It checks:
   different causes; a file rule files a parked cause once, seeded as its log says; a suppression
   wins over a file rule; a suppression scoped by start time or by commit holds only those logs, and
   a later log of the same signature is a new cause, filed once; archive moves every copy of each
-  suppressed log aside (dry run first) and never overwrites; every malformed, unsafe or missing
+  suppressed log aside (dry run first) and never overwrites; an archive rule moves the in-scope
+  held logs of an already filed cause aside without touching the ledger or filing, and is refused
+  for a cause the ledger does not show as filed or with scope any; every malformed, unsafe or missing
   rules file refuses the run; the shipped rules file parses;
 - the dry run (section 19): with no token and no ledger directory it names what it would file and
   changes nothing on disk; it creates no ledger and no lock, reads an existing ledger, refuses a
@@ -339,7 +341,8 @@ class Env:
         return self.main(argv)
 
     def archive(self, *extra):
-        return self.main(["archive", "--fuzz-home", self.home, "--rules", self.rules] + list(extra))
+        return self.main(["archive", "--fuzz-home", self.home, "--rules", self.rules,
+                          "--ledger", self.ledger] + list(extra))
 
     def main(self, argv):
         out, err = io.StringIO(), io.StringIO()
@@ -1195,9 +1198,66 @@ def kinds_rules_archive(tmp, mini, finding):
             ok = str(e)
     check("the shipped rules file parses", ok is True, ok)
 
+    # 18h. An archive rule: the cause is already filed, so its in-scope held logs move aside and
+    # nothing else changes; a log outside the scope stays held; a cause with no ledger entry, or a
+    # scope of any, is refused.
+    ar = mini("t5", [finding("7395%07d" % (n * 10), text=FP_TEXT, commit="eee%04d" % n,
+                             line=60 + n, build=n, started="20261101T0%d0000Z" % n)
+                     for n in range(3)])
+    LOG_NAMES18.extend(ar.names)
+    STUB.reset()
+    code, text = ar.run()
+    arsig = MOD.signature_of("kernel-thread", "held-finding", MOD.cause_of(
+        cm_panic(ar.held, ar.names[0]), cm_after(ar.held, ar.names[0]), None))
+    check("the first run files the cause", len(STUB.advisories) == 1 and
+          arsig in ar.ledger_text(), ar.ledger_text())
+    ar.add([finding("7395%07d" % 900, text=FP_TEXT, commit="eee0900", line=79, build=9,
+                    started="20261103T050000Z")])
+    LOG_NAMES18.append(ar.names[-1])
+    ledger_before = ar.ledger_text()
+    write_rules(ar.rules, [(arsig, "archive", "started-before=2026-11-02T00:00:00Z", "2026-12-01",
+                            "selftest: filed, advisory closed, fix landed")])
+    STUB.reset()
+    code, text = ar.archive("--dry-run")
+    check("archive --dry-run names the in-scope logs of the filed cause and moves nothing",
+          code == 0 and "would archive 3 held logs of cause %s (rule line 2)" % arsig in text and
+          len(os.listdir(ar.held)) == 4, (code, text))
+    code, text = ar.archive()
+    target = os.path.join(ar.home, "state", "archived", arsig)
+    check("archive moves the in-scope logs of a filed cause and keeps the later one held",
+          code == 0 and "archived 3 held logs of cause %s" % arsig in text and
+          len(os.listdir(target)) == 3 and os.listdir(ar.held) == [ar.names[-1]], (code, text))
+    check("an archive rule changes neither the ledger nor what is filed",
+          ar.ledger_text() == ledger_before and STUB.requests == [])
+    code, text = ar.run()
+    check("a run with an archive rule files nothing and writes the same ledger lines",
+          code == 0 and STUB.requests == [] and ar.ledger_text().count("\tfiled\t") == 1,
+          (code, text))
+    code, text = ar.archive()
+    check("a second archive has nothing to move and names the rule that matches nothing",
+          code == 0 and "nothing to archive" in text and "matches no held log" in text,
+          (code, text))
+    other = ar.names[-1]
+    write_rules(ar.rules, [("0123456789ab", "archive", "started-before=2026-11-02T00:00:00Z",
+                            "2026-12-01", "selftest: no ledger entry")])
+    for what, call in (("archive", lambda: ar.archive()), ("archive --dry-run",
+                                                           lambda: ar.archive("--dry-run")),
+                       ("run", lambda: ar.run()), ("run --dry-run", lambda: ar.run("--dry-run"))):
+        STUB.reset()
+        code, text = call()
+        check("%s refuses an archive rule for a cause the ledger does not show as filed" % what,
+              code == 3 and STUB.requests == [] and "line 2" in text and
+              os.listdir(ar.held) == [other], (code, text))
+    try:
+        MOD.rules_parse("%s\tarchive\tany\t2026-12-01\tx\n" % arsig)
+        ok = False
+    except MOD.Refusal:
+        ok = True
+    check("an archive rule needs an end", ok)
+
     planted = SEEDS18 + LOG_NAMES18 + ["invented", "_fuzzer.rs", "ms of the counter",
                                        "lock wait", "oracle disagreement"]
-    for e in (k, fp, cm, r):
+    for e in (k, fp, cm, r, ar):
         outputs.append(e.ledger_text())
     leaks = sorted({p for p in planted for o in outputs if p in o})
     check("no output, ledger or archive line holds a seed, a log name, a message or a file",

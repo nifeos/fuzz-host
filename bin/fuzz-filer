@@ -4,7 +4,7 @@
     fuzz-filer run [--dry-run] [--max N] [--fuzz-home DIR] [--ledger PATH] [--token-file PATH]
                    [--token-group GROUP] [--api URL] [--pace SECONDS] [--rules PATH]
     fuzz-filer ledger [--ledger PATH]
-    fuzz-filer archive [--dry-run] [--fuzz-home DIR] [--rules PATH]
+    fuzz-filer archive [--dry-run] [--fuzz-home DIR] [--rules PATH] [--ledger PATH]
 
 `run` reads the held directory of nife's continuous fuzz supervisor (`<fuzz-home>/state/held/`) and
 its `state/windows.tsv`, and files a draft repository security advisory on nifeos/nife for each held
@@ -31,15 +31,18 @@ log that has none yet. It is a plain program, not an agent and not a language mo
   each run counts them by signature and files none, unless a rule says `file`.
 - The rules file (`/usr/local/etc/fuzz-filer/rules.tsv`, installed root-owned from this
   repository's `etc/fuzz-filer/rules.tsv`) holds reviewed rules: `suppress` a signature (never
-  filed; never covers a cause) or `file` a parked one, each scoped to logs whose window started
-  before a time or ran at listed commits (`file` may also say `any`), with the date it was written
+  filed; never covers a cause), `file` a parked one, or `archive` a cause that is already filed
+  (its logs move aside; filing and the ledger never change; refused for a signature the ledger does
+  not show as filed), each scoped to logs whose window started
+  before a time or ran at listed commits (`file` may also say `any`; a suppression or an archive always ends), with the date it was written
   and a reason. A suppression always ends, so a later log of the same signature is a new cause.
   The run refuses a missing rules file, one that is not root's or is writable by group or other, a
   link, and any line it cannot read. See rules_parse.
-- `archive` moves every held log a `suppress` rule covers, each copy, to
+- `archive` moves every held log a `suppress` rule covers, and every in-scope held log of a cause
+  an `archive` rule names, each copy, to
   `<fuzz-home>/state/archived/<signature>/` (mode 0700), so nife's daily report stops counting it.
-  A person runs it as the fuzz account; the unit cannot write that account's home. It reads no
-  token, sends nothing, writes no ledger and never overwrites an archived log.
+  A person runs it as the fuzz account; the unit cannot write that account's home. It reads the
+  ledger and no token, sends nothing, writes no ledger and never overwrites an archived log.
 - The ledger (`/var/lib/fuzz-filer/ledger.tsv`, owned by the account the filer runs as, mode 0600)
   records each finding as `pending` before the create call and `filed` with the advisory id after
   it, with the signature's short form as a fifth field, and one `cause` line per signature (its
@@ -251,7 +254,7 @@ DEFAULT_RULES = "/usr/local/etc/fuzz-filer/rules.tsv"
 # The rules file's owner, and its directory's. The selftest, which cannot make root's files,
 # changes it in process.
 RULES_OWNER_UID = 0
-RULE_ACTIONS = ("suppress", "file")
+RULE_ACTIONS = ("suppress", "file", "archive")
 RULE_REASON = re.compile(r"[ -~]{1,300}")
 COMMIT = re.compile(r"[0-9a-f]{7,40}")
 
@@ -709,10 +712,12 @@ def rules_parse(text):
     `started-before` or `commits`) and its value (None, a UTC datetime, a tuple of commits).
 
     A rule is `signature<TAB>action<TAB>scope<TAB>date<TAB>reason`: a signature's short form;
-    `suppress` (never file it, and `archive` moves its logs aside) or `file` (file it although its
-    kind is parked); `started-before=<UTC>` (logs whose window started before then),
+    `suppress` (never file it, and `archive` moves its logs aside), `file` (file it although its
+    kind is parked) or `archive` (a cause already filed: `fuzz-filer archive` moves its logs aside,
+    and what is filed never changes; check_archive_rules refuses it for a cause with no ledger
+    entry); `started-before=<UTC>` (logs whose window started before then),
     `commits=<commit>[,<commit>...]` (logs whose window ran at one of them) or `any` (every log;
-    `file` only, so a suppression always ends); the UTC date the rule was written; and the reason,
+    `file` only, so a suppression or an archive always ends); the UTC date the rule was written; and the reason,
     printable ASCII. Lines starting with # are comments. Any other line refuses the whole run."""
     rules = []
     for n, line in enumerate(text.splitlines(), 1):
@@ -725,7 +730,7 @@ def rules_parse(text):
         elif not SIGNATURE_ID.match(parts[0]):
             why = "its signature is not 12 hexadecimal digits"
         elif parts[1] not in RULE_ACTIONS:
-            why = "its action is neither suppress nor file"
+            why = "its action is none of suppress, file and archive"
         elif not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", parts[3]):
             why = "its date is not YYYY-MM-DD"
         elif not RULE_REASON.fullmatch(parts[4]) or not parts[4].strip():
@@ -740,8 +745,8 @@ def rules_parse(text):
             s = parts[2]
             if s == "any":
                 scope = "any"
-                if parts[1] == "suppress":
-                    why = "a suppression needs an end (started-before= or commits=), not any"
+                if parts[1] in ("suppress", "archive"):
+                    why = "a %s needs an end (started-before= or commits=), not any" % parts[1]
             elif s.startswith("started-before="):
                 scope = "started-before"
                 try:
@@ -772,6 +777,18 @@ def rule_matches(rule, f):
     if rule["scope"] == "started-before":
         return f["started"] < rule["value"]
     return any(f["commit"].startswith(c) or c.startswith(f["commit"]) for c in rule["value"])
+
+
+def check_archive_rules(rules, parsed):
+    """Refuse the run when an `archive` rule names a signature the ledger does not show as filed:
+    a cause line, or a filed finding whose line carries the signature."""
+    state, causes, sigs = parsed
+    filed = set(causes) | {sig for fid, sig in sigs.items()
+                           if state.get(fid, ("",))[0] == "filed"}
+    for r in rules:
+        if r["action"] == "archive" and r["signature"] not in filed:
+            raise Refusal("the rules file's line %d archives a cause the ledger does not show as "
+                          "filed; nothing is filed until a person mends it" % r["line"])
 
 
 def disposition(rules, f):
@@ -1143,6 +1160,7 @@ def say_unmatched(rules, entries):
 
 def file_findings(args, github, home, fd, parsed, rules=()):
     ledger, causes, sigs = parsed
+    check_archive_rules(rules, parsed)
     now = time.time()
     entries, refused, seen, _ = read_findings(home, ledger, rules, now)
     # One group per signature, its logs oldest first; each entry is (fields, age, mtime, filed),
@@ -1320,20 +1338,34 @@ def private_dir(path):
 
 
 def archive(args):
-    """Move every held log a `suppress` rule covers from state/held/ to
+    """Move every held log a `suppress` rule covers, and every in-scope held log of a cause an
+    `archive` rule names (filed, by the ledger), from state/held/ to
     state/archived/<signature>/, under the same name, so nife's daily report stops counting it.
     It reads no token, sends nothing and writes no ledger. A person runs it as the fuzz account;
     the timer never does, because the unit cannot write the fuzz account's home."""
     rules = read_rules(args.rules)
+    lock, parsed = read_ledger(args.ledger)
+    try:
+        check_archive_rules(rules, parsed)
+    finally:
+        if lock is not None:
+            os.close(lock)
     home = args.fuzz_home
     entries, refused, _, _ = read_findings(home, {}, rules, time.time())
     say_unmatched(rules, entries)
-    moving = [(f, line) for f, _, _, action, line in entries if action == "suppress"]
+    moving = []
+    for f, _, _, action, line in entries:
+        if action == "suppress":
+            moving.append((f, line))
+            continue
+        lines = [r["line"] for r in rules if r["action"] == "archive" and rule_matches(r, f)]
+        if lines:
+            moving.append((f, lines[0]))
     by_sig = {}
     for f, line in moving:
         by_sig.setdefault(f["signature"], []).append((f, line))
     if not moving:
-        say("no held log is suppressed by a rule; nothing to archive")
+        say("no held log is covered by a suppress or archive rule; nothing to archive")
         return 1 if refused else 0
     if args.dry_run:
         for sig, logs in sorted(by_sig.items()):
@@ -1401,12 +1433,13 @@ def main(argv):
     g = sub.add_parser("ledger", help="print the ledger: ids, states, advisory ids, ages")
     g.add_argument("--ledger", default=DEFAULT_LEDGER)
     g.set_defaults(run=show_ledger)
-    a = sub.add_parser("archive", help="move held logs a suppress rule covers out of the held "
-                                       "directory")
+    a = sub.add_parser("archive", help="move held logs a suppress or archive rule covers out of "
+                                       "the held directory")
     a.add_argument("--dry-run", action="store_true", help="move nothing; print what would move")
     a.add_argument("--fuzz-home", default=None,
                    help="the supervisor's NIFE_FUZZ_HOME (default: that variable, else ~/fuzz)")
     a.add_argument("--rules", default=DEFAULT_RULES)
+    a.add_argument("--ledger", default=DEFAULT_LEDGER)
     a.set_defaults(run=archive)
     args = ap.parse_args(argv)
     if args.command in ("run", "archive"):
