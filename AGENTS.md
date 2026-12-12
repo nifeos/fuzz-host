@@ -8,7 +8,7 @@ private key, so the rules below are stricter than a library's.
 
 - nife's [`AGENTS.md`](https://github.com/nifeos/nife/blob/main/AGENTS.md) governs style and conduct
   here by adoption: UTC dates, no em-dashes, no contractions in prose, one purpose per commit with a
-  `Co-Authored-By:` trailer, and a pull request an agent writes says so in its first line. Its
+  `Co-Authored-By:` trailer, and a pull request opens with a `**Lane:** <branch>` label. Its
   developer-lane rules apply too: claim with a draft pull request, never merge, never poll CI.
 - Every name here is provisional, the repository's own included. Say so beside anything you mint.
 - Facts true only of one physical machine (a host name, an address, a serial number, a local path)
