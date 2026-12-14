@@ -28,14 +28,27 @@ log that has none yet. It is a plain program, not an agent and not a language mo
 - Each log has a kind: `budget` for a held-budget-expired row, or when its message is the seeded
   drivers' tick budget giving up (whatever its class), `hang` when it has no panic and no replay line, else `replay` (a
   held-finding) or `panic`. Replay and panic causes are filed. Budget and hang causes are parked:
-  each run counts them by signature and files none, unless a rule says `file`.
+  each run counts them by signature and files none, unless a rule says `file` (a `file` rule of
+  scope `replay-expired` files only the logs whose quiet replay expired again).
+- nife's supervisor replays a held-budget-expired window once on a quiet host and writes its
+  verdict to windows.tsv as a row of its own: slot `quiet-replay`, status `replay-expired`,
+  `replay-clean` or `replay-unconfirmed`, and the held row's own driver, first seed and commit,
+  which name the window it judges (nife's `helpers/fuzz_windows.py` defines the row; the selftest
+  reads a copy of its example rows). A verdict files nothing by itself: a `file` rule of scope
+  `replay-expired` files the logs of its signature whose verdict is `replay-expired`. A parked
+  held-budget-expired cause's line counts its logs' verdicts, and an advisory names its log's
+  verdict. A log that a verdict names is refused when the verdict is not one this filer knows, its
+  verdict rows disagree, more than one held row could be the one it names, or the verdict is older
+  than its row (describe).
 - The rules file (`/usr/local/etc/fuzz-filer/rules.tsv`, installed root-owned from this
   repository's `etc/fuzz-filer/rules.tsv`) holds reviewed rules: `suppress` a signature (never
   filed; never covers a cause), `file` a parked one, or `archive` a cause that is already filed
   (its logs move aside; filing and the ledger never change; refused for a signature the ledger does
   not show as filed), each scoped to logs whose window started
-  before a time or ran at listed commits (`file` may also say `any`; a suppression or an archive always ends), with the date it was written
-  and a reason. A suppression always ends, so a later log of the same signature is a new cause.
+  before a time or ran at listed commits (`file` may also say `any`, or `replay-expired` for the
+  logs whose quiet replay expired again; a suppression or an archive always ends), with the date
+  it was written and a reason. A suppression always ends, so a later log of the same signature is
+  a new cause.
   The run refuses a missing rules file, one that is not root's or is writable by group or other, a
   link, and any line it cannot read. See rules_parse.
 - `archive` moves every held log a `suppress` rule covers, and every in-scope held log of a cause
@@ -61,7 +74,8 @@ log that has none yet. It is a plain program, not an agent and not a language mo
 - The advisory's description holds the class, the driver, the commit, the seed (or, for a crash or
   a hang, the window's first seed and count) and the one-line replay command, and, for a budget
   expiry whose log has a `budget-expired:` line, the expired wait's site (wait_site): the message's
-  leading words with every number, Debug value and seed replaced. Its summary holds the
+  leading words with every number, Debug value and seed replaced, and, for a log a quiet replay's
+  verdict names, that verdict. Its summary holds the
   finding id and the class and no seed. It never holds the signature or the panic.
 - The classes are the supervisor's held statuses: held-finding, held-crash, held-hang and
   held-budget-expired. A held-budget-expired log is seeded like a held-finding when it has a replay
@@ -102,8 +116,9 @@ https://api.github.com and plain http to a literal loopback address and nothing 
 HTTP redirect is refused.
 
 Name: provisional, as are the subcommands, the paths, the finding id's form, the package name, the
-range's form, the summary's wording, the kinds, the rule actions and scopes, the archive's path and
-the description's `Expired wait:` line.
+range's form, the summary's wording, the kinds, the rule actions and scopes, the archive's path, the
+description's `Expired wait:` and `Quiet replay:` lines, and the parked line's `quiet replays:`
+counts.
 docs/fuzz-filer.md has the install steps.
 
 BUGS
@@ -123,6 +138,13 @@ BUGS
   brackets, or so that its site follows a clause, puts that word in the description or leaves the
   site short. A word such as `added` prints as `<n>`. The description is private to the advisory,
   and the site never leaves it.
+- A held log names no commit, so a log is joined to its row by first seed and start time, never by
+  commit: a log is refused unless a row of its seed started when it did, within ROW_START_SLACK.
+  Joining by commit waits for the supervisor to write the commit into the log.
+- The verdict row's checks and words are copies of nife's `helpers/fuzz_windows.py`, held to a copy
+  of nife's example rows in the selftest, which a pull request here refreshes when nife's change;
+  until then a reworded verdict is refused by name. Verdict rows that disagree are refused, so a
+  window replayed twice with two verdicts needs a person.
 - A change to template_of re-keys the causes whose messages it touches. A filed finding still
   covers the cause of its own log while that log is held; a cause line under the old key covers
   nothing new.
@@ -200,6 +222,19 @@ HELD_CLASSES = ("held-finding", "held-crash", "held-hang", "held-budget-expired"
 # Any held class the supervisor may write, known here or not, so a row of a newer class is refused
 # by its class and not read as no row at all.
 HELD_SHAPE = re.compile(r"held-[a-z-]{1,40}")
+# A quiet replay's verdict row (nife's helpers/fuzz_windows.py defines it): its slot, and the
+# verdicts this filer knows. The row's driver, first seed and commit are the held row's own.
+QUIET_REPLAY_SLOT = "quiet-replay"
+VERDICT_STATUSES = ("replay-expired", "replay-clean", "replay-unconfirmed")
+# Any verdict the supervisor may write, known here or not, so a newer one is refused by name and
+# not read as no verdict at all.
+VERDICT_SHAPE = re.compile(r"replay-[a-z-]{1,40}")
+# The verdict a `replay-expired` file rule files: the wait ran out again on a quiet host.
+VERDICT_FILES = "replay-expired"
+# A verdict row's other fields, checked as fuzz_windows.problem checks them (ASCII digits only).
+VERDICT_UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+VERDICT_DIGITS = re.compile(r"[0-9]+")
+VERDICT_COMMIT = re.compile(r"[0-9a-f]{4,40}")
 # Each driver lists its (replay variable, test filter) pairs, the current spelling first. The held
 # directory keeps logs from before a rename, so an older spelling stays here until no such log is
 # held. The kernel-thread pair was renamed from syscall to system call.
@@ -736,7 +771,8 @@ def read_rules(path):
 
 def rules_parse(text):
     """[rule] from the rules file's text, each rule a dict: line, signature, action, scope (`any`,
-    `started-before` or `commits`) and its value (None, a UTC datetime, a tuple of commits).
+    `started-before`, `commits` or `replay-expired`) and its value (None, a UTC datetime, a tuple of
+    commits).
 
     A rule is `signature<TAB>action<TAB>scope<TAB>date<TAB>reason`: a signature's short form;
     `suppress` (never file it, and `archive` moves its logs aside), `file` (file it although its
@@ -744,8 +780,10 @@ def rules_parse(text):
     and what is filed never changes; check_archive_rules refuses it for a cause with no ledger
     entry); `started-before=<UTC>` (logs whose window started before then),
     `commits=<commit>[,<commit>...]` (logs whose window ran at one of them) or `any` (every log;
-    `file` only, so a suppression or an archive always ends); the UTC date the rule was written; and the reason,
-    printable ASCII. Lines starting with # are comments. Any other line refuses the whole run."""
+    `file` only, so a suppression or an archive always ends) or `replay-expired` (`file` only: the
+    logs whose quiet replay expired again, VERDICT_FILES); the UTC date the rule was written; and
+    the reason, printable ASCII. Lines starting with # are comments. Any other line refuses the
+    whole run."""
     rules = []
     for n, line in enumerate(text.splitlines(), 1):
         if not line or line.startswith("#"):
@@ -785,8 +823,12 @@ def rules_parse(text):
                 value = tuple(s[len("commits="):].split(","))
                 if not all(COMMIT.fullmatch(c) for c in value):
                     why = "its commits= holds something that is not a commit"
+            elif s == "replay-expired":
+                scope = "replay-expired"
+                if parts[1] != "file":
+                    why = "only a file rule takes replay-expired, not %s" % parts[1]
             else:
-                why = "its scope is none of any, started-before= and commits="
+                why = "its scope is none of any, started-before=, commits= and replay-expired"
         if why is not None:
             raise Refusal("the rules file's line %d is not a rule (%s); nothing is filed until a "
                           "person mends it" % (n, why))
@@ -803,6 +845,8 @@ def rule_matches(rule, f):
         return True
     if rule["scope"] == "started-before":
         return f["started"] < rule["value"]
+    if rule["scope"] == "replay-expired":
+        return f.get("verdict") == VERDICT_FILES
     return any(f["commit"].startswith(c) or c.startswith(f["commit"]) for c in rule["value"])
 
 
@@ -832,10 +876,13 @@ def disposition(rules, f):
 # The findings.
 
 def read_windows(path):
-    """{first seed: [(utc, driver, commit, status, ms)]} for each held row of windows.tsv: a row
-    whose status is any `held-` class, known to this filer or not (describe refuses one it does not
-    know). The key is the row's fourth field, the window's first seed, which is also the number
-    after the `-` in the held log's name."""
+    """`({first seed: [(utc, driver, commit, status, ms)]}, {(driver, first seed, commit): [(utc,
+    verdict)]})` from windows.tsv. The first holds each held row: a row whose status is any `held-`
+    class, known to this filer or not (describe refuses one it does not know), keyed by its fourth
+    field, the window's first seed, which is also the number after the `-` in the held log's name.
+    The second holds each quiet replay's verdict, keyed by the held row it names (nife's
+    VERDICT_KEY), each distinct (utc, verdict) once, sorted: a row in the QUIET_REPLAY_SLOT whose
+    status has VERDICT_SHAPE and whose other fields are well formed. Any other line is skipped."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError as e:
@@ -843,14 +890,25 @@ def read_windows(path):
     with os.fdopen(fd, "rb") as f:
         if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
             raise Refusal("windows.tsv is not a regular file")
-        rows = {}
+        rows, verdicts = {}, {}
         for raw in f:
             parts = raw.decode(errors="replace").rstrip("\n").split("\t")
-            if len(parts) == 8 and HELD_SHAPE.fullmatch(parts[6]) and parts[3].isdigit():
+            if len(parts) != 8:
+                continue
+            if parts[2] == QUIET_REPLAY_SLOT:
+                if VERDICT_SHAPE.fullmatch(parts[6]) and VERDICT_UTC.fullmatch(parts[0]) and \
+                        parts[1] in DRIVERS and \
+                        all(VERDICT_DIGITS.fullmatch(p) for p in (parts[3], parts[4], parts[5])) \
+                        and VERDICT_COMMIT.fullmatch(parts[7]):
+                    secret(parts[3])
+                    verdicts.setdefault((parts[1], parts[3], parts[7]), set()).add(
+                        (parts[0], parts[6]))
+                continue
+            if HELD_SHAPE.fullmatch(parts[6]) and parts[3].isdigit():
                 secret(parts[3])
                 rows.setdefault(parts[3], []).append((parts[0], parts[1], parts[7], parts[6],
                                                       parts[5]))
-    return rows
+    return rows, {key: sorted(v) for key, v in verdicts.items()}
 
 
 def held_logs(held):
@@ -1044,8 +1102,10 @@ def row_started_with(row, started):
     return 0 <= lead <= ROW_START_SLACK
 
 
-def describe(name, digest, replay, slot, windows, cause):
-    """The finding's fields for its advisory, or a Refusal naming what does not agree."""
+def describe(name, digest, replay, slot, windows, cause, verdicts=None):
+    """The finding's fields for its advisory, or a Refusal naming what does not agree. `verdicts`
+    is read_windows' second result; a held budget expiry that a verdict names takes it as its
+    `verdict` field (None otherwise), after the checks above."""
     named = HELD_NAME.match(name)
     first = named.group(2)
     try:
@@ -1076,6 +1136,25 @@ def describe(name, digest, replay, slot, windows, cause):
         raise Refusal("its row's commit is not a commit")
     if slot is not None and (slot.group(1).decode() != driver or slot.group(2).decode() != first):
         raise Refusal("its log and its row name different windows")
+    # A quiet replay's verdict names the held row it judges by driver, first seed and commit. It
+    # counts for a held budget expiry alone, and only when it can name one window.
+    verdict = None
+    judged = (verdicts or {}).get((driver, first, commit), [])
+    if status == "held-budget-expired" and judged:
+        said = {v[1] for v in judged}
+        unknown = sorted(s for s in said if s not in VERDICT_STATUSES)
+        if unknown:
+            raise Refusal("its quiet replay's verdict %s is not one this filer knows; install a "
+                          "filer that knows it" % unknown[0])
+        if len(said) != 1:
+            raise Refusal("windows.tsv holds conflicting quiet replay verdicts for it")
+        if len({r for r in windows.get(first, []) if (r[1], r[2], r[3]) ==
+                (driver, commit, status)}) != 1:
+            raise Refusal("windows.tsv holds more than one held row its quiet replay's verdict "
+                          "could name")
+        if min(v[0] for v in judged) < held_at:
+            raise Refusal("its quiet replay's verdict is older than its window")
+        verdict = said.pop()
     # Without a replay line the log's own spelling is unknown, so the current pair is used.
     variable, test_filter = DRIVERS[driver][0]
     if status == "held-finding" and replay is None:
@@ -1099,7 +1178,7 @@ def describe(name, digest, replay, slot, windows, cause):
             "kind": kind_of(status, cause), "started": started,
             "class": status, "driver": driver, "commit": commit,
             "held_at": held_at, "seeds": seeds, "variable": variable,
-            "filter": test_filter}
+            "filter": test_filter, "verdict": verdict}
 
 
 def advisory_body(f):
@@ -1125,6 +1204,10 @@ def advisory_body(f):
         "- Commit: %s" % f["commit"],
         seed_line,
         "- Held at: %s" % f["held_at"],
+    ]
+    if f.get("verdict"):
+        lines.append("- Quiet replay: `%s`" % f["verdict"])
+    lines += [
         "",
         "Replay, in a checkout of that commit:",
         "",
@@ -1200,7 +1283,8 @@ def read_findings(home, ledger, rules, now):
     past that, one line per reason with its count and the ages of its oldest and newest."""
     held = os.path.join(home, "state", "held")
     logs, other = held_logs(held)
-    windows = read_windows(os.path.join(home, "state", "windows.tsv")) if logs else {}
+    windows, verdicts = read_windows(os.path.join(home, "state", "windows.tsv")) if logs else \
+        ({}, {})
     if other:
         say("the held directory holds %d entries that are not held logs; they are not read"
             % other, err=True)
@@ -1215,7 +1299,7 @@ def read_findings(home, ledger, rules, now):
         seen.add(fid)
         filed_before = ledger.get(fid, ("",))[0] == "filed"
         try:
-            f = describe(name, digest, replay, slot, windows, cause)
+            f = describe(name, digest, replay, slot, windows, cause, verdicts)
         except Refusal as e:
             if not filed_before:
                 refused += 1
@@ -1294,8 +1378,14 @@ def file_findings(args, github, home, fd, parsed, rules=()):
     filed = len(covered)
     for sig, group in groups.items():
         if sig in parked:
-            say("cause %s (%s): %d held logs, parked: a %s is filed only when a rule says file"
-                % (sig, group[0][0]["kind"], len(group), group[0][0]["kind"]))
+            line = ("cause %s (%s): %d held logs, parked: a %s is filed only when a rule says file"
+                    % (sig, group[0][0]["kind"], len(group), group[0][0]["kind"]))
+            if group[0][0]["class"] == "held-budget-expired":
+                said = [e[0].get("verdict") for e in group]
+                line += " (quiet replays: %d expired, %d clean, %d unconfirmed, %d none)" % (
+                    said.count("replay-expired"), said.count("replay-clean"),
+                    said.count("replay-unconfirmed"), said.count(None))
+            say(line)
         elif len(group) > 1:
             say("cause %s (%s): %d held logs, one advisory" % (sig, group[0][0]["kind"],
                                                                len(group)))

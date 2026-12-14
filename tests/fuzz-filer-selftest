@@ -53,6 +53,15 @@ a stub on 127.0.0.1. It checks:
   clause end; a filed budget cause's advisory description names it right after the driver and
   nowhere else; a finding of another kind, and a budget log with no marker line, get no site; no
   site, seed or message reaches an output or the ledger;
+- the quiet replay's verdict (section 24): against a copy of nife's example rows, the filer reads
+  each held row and each verdict by the held row it names; a verdict files nothing by itself; a
+  `file` rule of scope `replay-expired` files a held budget expiry whose replay expired again, with
+  its verdict in the description, and leaves one that replayed clean parked, counted; a rule of
+  scope `any` still files it and a suppression still wins; only a file rule takes the scope; a log
+  held again after a restart, or with no row, is refused; a verdict that is unknown, disagrees with
+  another, could name two held rows or is older than its row refuses the log; a verdict counts for
+  no other class; a malformed or misplaced verdict line is not read; nothing printed holds a seed
+  or a log name;
 - that nothing the filer printed in any of these runs, and nothing in its ledger, holds a planted
   seed, a held log's name, a replay line or the token, even when GitHub's error message echoes them.
 
@@ -62,12 +71,14 @@ Name: provisional.
 import contextlib
 import fcntl
 import grp
+import hashlib
 import http.server
 import importlib.machinery
 import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -87,6 +98,13 @@ FIRSTS = {"finding": "73914000000", "crash": "73915000000", "hang": "73916000000
 REPLAY_SEED = "73914000417"
 TOKEN = "ghs_selftestNotARealToken0123456789abcd"
 COMMIT = "abc1234"
+
+# A copy of nife's example windows.tsv rows (helpers/fuzz-windows-fixtures/example-rows.tsv there),
+# taken byte for byte from FIXTURE_FROM. A change to nife's copy reaches this one in a pull request
+# here that cites the landed nife commit and updates FIXTURE_FROM and FIXTURE_SHA256.
+FIXTURE = os.path.join(ROOT, "tests", "fuzz-windows-fixtures", "example-rows.tsv")
+FIXTURE_FROM = "nifeos/nife@edf588eb6b940ca2f659d62c10d5afe73e0efd93"
+FIXTURE_SHA256 = "504944bedfaf39af29fd1fa28b73c9ae6cb93a7b2669f8a9fbd450920c31891b"
 
 failures = []
 outputs = []
@@ -893,6 +911,7 @@ def run_tests(tmp):
     replay_spellings()
     shared_first_seed(mini)
     expired_wait_site(mini, finding)
+    quiet_replay_verdict(mini)
 
     # 16. Nothing printed, and no ledger, holds a seed, a held log's name, a replay line or the
     # token.
@@ -1836,6 +1855,281 @@ def expired_wait_site(mini, finding):
                "neither finished"]
     leaks = [p for p in planted if p in hay]
     check("no output or ledger holds a site or the words of one", not leaks, leaks)
+
+
+def quiet_replay_verdict(mini):
+    """24. The quiet replay's verdict, against a byte-for-byte copy of nife's example rows: the
+    filer reads each held row and each verdict by the held row it names; a verdict files nothing by
+    itself; a `file` rule of scope `replay-expired` files an expired replay and leaves a clean one
+    parked, counted; a rule of scope `any` still files it and a suppression still wins; only a file
+    rule takes the scope; a log held again after a restart or with no row is refused; an unknown,
+    disagreeing, ambiguous or older verdict refuses the log; a verdict counts for no other class; a
+    malformed or misplaced verdict line is not read; and no output holds a seed or a log name. Every
+    seed and message here is invented or nife's own example."""
+    texts = []
+
+    # A. The copy reads.
+    data = open(FIXTURE, "rb").read()
+    check("the fixture copy is nife's at %s" % FIXTURE_FROM,
+          hashlib.sha256(data).hexdigest() == FIXTURE_SHA256)
+    fields = data.decode().splitlines()
+    check("the fixture holds 11 rows of 8 fields",
+          len(fields) == 11 and all(len(line.split("\t")) == 8 for line in fields), fields)
+    rows, verdicts = MOD.read_windows(FIXTURE)
+    check("read_windows reads the fixture's six held rows",
+          sorted(rows) == ["10000001000", "11000000001", "12000000000", "12000000013",
+                           "13000000000", "13000000001"] and
+          all(len(v) == 1 and v[0][3].startswith("held-") for v in rows.values()), rows)
+    check("read_windows reads the fixture's three verdicts by the held row each names",
+          verdicts == {("confined", "11000000001", "0123456789ab"):
+                       [("2026-12-14T01:00:00Z", "replay-expired")],
+                       ("kernel-thread", "12000000013", "0123456789ab"):
+                       [("2026-12-14T01:05:00Z", "replay-clean")],
+                       ("confined", "13000000001", "fedcba987654"):
+                       [("2026-12-14T04:00:00Z", "replay-unconfirmed")]}, verdicts)
+
+    # B. Runs against the fixture.
+    e = mini("s24", [])
+    shutil.copy(FIXTURE, os.path.join(e.home, "state", "windows.tsv"))
+    held_log(e.held, "12000000000", [
+        slot_line("12000000000"),
+        "[PANIC] panicked at system_tests/src/user/invented_s24.rs:1:1:",
+        "invented s24 mismatch (replay: NIFE_SYSTEM_CALL_FUZZ_SEEDS=12000000011:1)"],
+        started="20261214T000059Z")
+    held_log(e.held, "13000000000", [
+        slot_line("13000000000", "confined"),
+        "[PANIC] panicked at system_tests/src/user/invented_s24.rs:2:1:",
+        "invented s24 crash"], started="20261214T000251Z")
+    held_log(e.held, "10000001000", [
+        slot_line("10000001000"),
+        "invented s24 last words",
+        "qemu-bounded.sh: the bound of 300 s ran out"], started="20261213T235900Z")
+    held_log(e.held, "11000000001",
+             budget_expired("11000000001", 0, site="actor", driver="confined")[4],
+             started="20261214T000359Z")
+    held_log(e.held, "12000000013", budget_expired("12000000013", 1, site="woken")[4],
+             started="20261214T000459Z")
+    held_log(e.held, "13000000001",
+             budget_expired("13000000001", 2, site="other", driver="confined")[4],
+             started="20261214T000559Z")
+    PARKED = ("(budget): 1 held logs, parked: a budget is filed only when a rule says file "
+              "(quiet replays: ")
+    STUB.reset()
+    code, text = e.run("--dry-run")
+    texts.append(text)
+    check("with no rule the fixture's dry run files the finding and the crash alone",
+          code == 0 and text.count("would file finding") == 2 and " 0 refused," in text,
+          (code, text))
+    lines = cause_lines(text)
+    counted = [line for line in lines.values() if PARKED in line]
+    check("each parked budget cause counts its verdict",
+          len(counted) == 3 and
+          sum(1 for line in counted
+              if line.endswith("1 expired, 0 clean, 0 unconfirmed, 0 none)")) == 1 and
+          sum(1 for line in counted
+              if line.endswith("0 expired, 1 clean, 0 unconfirmed, 0 none)")) == 1 and
+          sum(1 for line in counted
+              if line.endswith("0 expired, 0 clean, 1 unconfirmed, 0 none)")) == 1, counted)
+
+    def sig_ending(suffix):
+        return next((sig for sig, line in lines.items()
+                     if PARKED in line and line.endswith(suffix)), "")
+
+    expired_sig = sig_ending("1 expired, 0 clean, 0 unconfirmed, 0 none)")
+    clean_sig = sig_ending("0 expired, 1 clean, 0 unconfirmed, 0 none)")
+    unconfirmed_sig = sig_ending("0 expired, 0 clean, 1 unconfirmed, 0 none)")
+
+    STUB.reset()
+    code, text = e.run()
+    texts.append(text)
+    check("with no rule the real run files two advisories, neither with a verdict",
+          code == 0 and len(creates()) == 2 and
+          not any("- Quiet replay:" in b["description"] for _, _, b, _ in creates()),
+          (code, text))
+    write_rules(e.rules, [(expired_sig, "file", "replay-expired", "2026-12-14", "selftest"),
+                          (clean_sig, "file", "replay-expired", "2026-12-14", "selftest")])
+    STUB.reset()
+    code, text = e.run()
+    texts.append(text)
+    descriptions = [b["description"] for _, _, b, _ in creates()]
+    budget_body = next((d for d in descriptions if "- Class: held-budget-expired" in d), "")
+
+    def after_held(description):
+        block = description.split("\n")
+        for i, line in enumerate(block[:-1]):
+            if line.startswith("- Held at: "):
+                return block[i + 1]
+        return None
+
+    check("a replay-expired rule files an expired replay, with its verdict after the held time",
+          code == 0 and len(descriptions) == 1 and
+          "- Class: held-budget-expired" in budget_body and
+          "- Driver: confined" in budget_body and
+          "NIFE_CONFINED_FUZZ_SEEDS=11000000001:1000000 " in budget_body and
+          after_held(budget_body) == "- Quiet replay: `replay-expired`",
+          (code, descriptions, text))
+    check("a replay-expired rule leaves a clean replay parked",
+          PARKED in cause_lines(text).get(clean_sig, ""), text)
+
+    write_rules(e.rules, [(clean_sig, "file", "any", "2026-12-14", "selftest")])
+    STUB.reset()
+    code, text = e.run()
+    texts.append(text)
+    descriptions = [b["description"] for _, _, b, _ in creates()]
+    check("a file rule of scope any still files a clean replay, with its verdict",
+          code == 0 and len(descriptions) == 1 and
+          any("- Quiet replay: `replay-clean`" in d for d in descriptions),
+          (code, descriptions, text))
+
+    s = mini("s24s", [])
+    shutil.copy(FIXTURE, os.path.join(s.home, "state", "windows.tsv"))
+    held_log(s.held, "11000000001",
+             budget_expired("11000000001", 0, site="actor", driver="confined")[4],
+             started="20261214T000359Z")
+    STUB.reset()
+    code, text = s.run("--dry-run")
+    texts.append(text)
+    sig = next((key for key, line in cause_lines(text).items()
+                if line.endswith("1 expired, 0 clean, 0 unconfirmed, 0 none)")), "")
+    write_rules(s.rules, [(sig, "file", "replay-expired", "2026-12-14", "selftest"),
+                          (sig, "suppress", "started-before=2026-12-15T00:00:00Z",
+                           "2026-12-14", "selftest")])
+    STUB.reset()
+    code, text = s.run()
+    texts.append(text)
+    check("a suppression still wins over a replay-expired rule",
+          code == 0 and creates() == [] and "suppressed by rule line" in text, (code, text))
+
+    sig12 = "0123456789ab"
+    scope_line = sig12 + "\t%s\treplay-expired\t2026-12-14\tselftest\n"
+    parsed = MOD.rules_parse(scope_line % ("file",))
+    check("a file rule takes the replay-expired scope",
+          len(parsed) == 1 and parsed[0]["scope"] == "replay-expired", parsed)
+    for action in ("suppress", "archive"):
+        try:
+            MOD.rules_parse(scope_line % (action,))
+            refusal = None
+        except MOD.Refusal as err:
+            refusal = str(err)
+        check("a %s rule may not take the replay-expired scope" % action,
+              refusal == ("the rules file's line 1 is not a rule (only a file rule takes "
+                          "replay-expired, not %s); nothing is filed until a person mends it"
+                          % action), refusal)
+
+    # C. Joins and refusals, through MOD.describe.
+    CAUSE = ("system_tests/src/user/invented_s24.rs", "invented")
+    first = "7424500000"
+
+    def attempt(name, windows, said):
+        try:
+            return MOD.describe(name, "0" * 64, None, None, windows, CAUSE, said)
+        except MOD.Refusal as err:
+            return str(err)
+
+    own = ("2026-12-14T06:01:01Z", "confined", "bbb2222bbb22", "held-budget-expired", "61000")
+    log = "20261214T060000Z-%s.log" % first
+    key = ("confined", first, "bbb2222bbb22")
+    expired = {key: [("2026-12-14T07:00:00Z", "replay-expired")]}
+    windows = {first: [own]}
+    found = attempt(log, windows, expired)
+    check("a held budget expiry's own row carries its verdict",
+          isinstance(found, dict) and found["verdict"] == "replay-expired" and
+          found["kind"] == "budget", found)
+    found = attempt(log, windows, {})
+    bare = MOD.describe(log, "0" * 64, None, None, windows, CAUSE)
+    check("a log with no verdict keeps verdict None",
+          isinstance(found, dict) and found["verdict"] is None and
+          isinstance(bare, dict) and bare["verdict"] is None, (found, bare))
+    old = "20261214T000000Z-%s.log" % first
+    no_start = "windows.tsv holds no held row that started when its log did"
+    check("an old log held again after a restart is refused, verdict or not",
+          attempt(old, windows, {}) == no_start and attempt(old, windows, expired) == no_start and
+          attempt(old, {first: [("2026-12-14T06:01:01Z", "kernel-thread", "ccc3333ccc33",
+                                 "held-finding", "61000")]}, {}) == no_start,
+          (attempt(old, windows, {}), attempt(old, windows, expired)))
+    check("a log with no row is refused",
+          attempt(log, {}, expired) == "windows.tsv holds no held row for it",
+          attempt(log, {}, expired))
+    disagree = {key: [("2026-12-14T07:00:00Z", "replay-expired"),
+                      ("2026-12-14T08:00:00Z", "replay-clean")]}
+    check("verdicts that disagree are refused",
+          attempt(log, windows, disagree) ==
+          "windows.tsv holds conflicting quiet replay verdicts for it",
+          attempt(log, windows, disagree))
+    found = attempt(log, windows, {key: [("2026-12-14T07:00:00Z", "replay-clean"),
+                                         ("2026-12-14T08:00:00Z", "replay-clean")]})
+    check("two verdict rows that agree are one verdict",
+          isinstance(found, dict) and found["verdict"] == "replay-clean", found)
+    newer = {key: [("2026-12-14T07:00:00Z", "replay-newer")]}
+    check("an unknown verdict is refused by name",
+          attempt(log, windows, newer) ==
+          "its quiet replay's verdict replay-newer is not one this filer knows; install a filer "
+          "that knows it", attempt(log, windows, newer))
+    two = {first: [own, ("2026-12-14T09:01:01Z", "confined", "bbb2222bbb22",
+                         "held-budget-expired", "61000")]}
+    check("a verdict that could name two held rows is refused",
+          attempt(log, two, expired) ==
+          "windows.tsv holds more than one held row its quiet replay's verdict could name",
+          attempt(log, two, expired))
+    found = attempt(log, two, {})
+    check("two windows of one seed and commit join with no verdict",
+          isinstance(found, dict) and found["held_at"] == "2026-12-14T06:01:01Z", found)
+    old_verdict = {key: [("2026-12-14T05:00:00Z", "replay-expired")]}
+    check("a verdict older than its window is refused",
+          attempt(log, windows, old_verdict) ==
+          "its quiet replay's verdict is older than its window",
+          attempt(log, windows, old_verdict))
+    crash_own = ("2026-12-14T06:01:01Z", "confined", "bbb2222bbb22", "held-crash", "61000")
+    found = attempt(log, {first: [crash_own]}, expired)
+    check("a verdict counts for no class but held-budget-expired",
+          isinstance(found, dict) and found["verdict"] is None, found)
+    found = attempt(log, windows, {("confined", first, "ccc3333ccc33"):
+                                   [("2026-12-14T07:00:00Z", "replay-expired")]})
+    check("a verdict for another commit does not reach the log",
+          isinstance(found, dict) and found["verdict"] is None, found)
+
+    # D. What read_windows will not read.
+    bad = os.path.join(e.tmp, "bad.tsv")
+    base = ["2026-12-14T07:00:00Z", "confined", "quiet-replay", "7424600000", "0", "95000",
+            "replay-expired", "bbb2222bbb22"]
+    bad_lines = [
+        base[:2] + ["1"] + base[3:],
+        base[:2] + ["replay"] + base[3:6] + ["replay-clean"] + base[7:],
+        base[:-1],
+        ["2026-12-14 07:00:00"] + base[1:],
+        base[:7] + ["XYZ"],
+        base[:1] + ["other"] + base[2:],
+        base[:3] + ["74246x0000"] + base[4:],
+        base[:5] + ["-1"] + base[6:],
+        base[:6] + ["replay-"] + base[7:],
+        base[:6] + ["held-budget-expired"] + base[7:],
+    ]
+    with open(bad, "w") as f:
+        for line in bad_lines:
+            f.write("\t".join(line) + "\n")
+    rows, verdicts = MOD.read_windows(bad)
+    check("no malformed or misplaced verdict line is read", verdicts == {}, verdicts)
+    check("no quiet-replay line is read as a held row", "7424600000" not in rows, rows)
+    with open(bad, "a") as f:
+        f.write("\t".join(base) + "\n")
+    rows, verdicts = MOD.read_windows(bad)
+    check("a well formed verdict line is read",
+          verdicts == {("confined", "7424600000", "bbb2222bbb22"):
+                       [("2026-12-14T07:00:00Z", "replay-expired")]}, verdicts)
+
+    # E. Nothing leaks.
+    written = [("20261214T000059Z", "12000000000"), ("20261214T000251Z", "13000000000"),
+               ("20261213T235900Z", "10000001000"), ("20261214T000359Z", "11000000001"),
+               ("20261214T000459Z", "12000000013"), ("20261214T000559Z", "13000000001"),
+               ("20261214T000359Z", "11000000001")]
+    held_names = ["%s-%s.log" % (started, seed) for started, seed in written]
+    seeds = ["10000001000", "11000000001", "12000000000", "12000000013", "13000000000",
+             "13000000001", "12000000011", str(11000000001 + 7), str(12000000013 + 8),
+             str(13000000001 + 9)]
+    hay = "\n".join(texts) + e.ledger_text() + s.ledger_text()
+    planted = seeds + held_names + ["7424500000", "7424600000"]
+    leaks = sorted({p for p in planted if p in hay})
+    check("no output of the verdict section holds a seed or a log name", not leaks, leaks)
 
 
 if __name__ == "__main__":
