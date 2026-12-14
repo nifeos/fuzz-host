@@ -48,6 +48,11 @@ a stub on 127.0.0.1. It checks:
 - a shared first seed (section 22): two windows of different drivers and commits whose first
   seeds meet each file from their own row, chosen by start time; a log whose start matches none of
   the disagreeing rows, and one that two disagreeing rows both match, are refused;
+- the expired wait's site (section 23): `wait_site` keeps the lowercase words of a `budget-expired:`
+  message and replaces every number, Debug value and seed with a placeholder, stopping at the first
+  clause end; a filed budget cause's advisory description names it right after the driver and
+  nowhere else; a finding of another kind, and a budget log with no marker line, get no site; no
+  site, seed or message reaches an output or the ledger;
 - that nothing the filer printed in any of these runs, and nothing in its ledger, holds a planted
   seed, a held log's name, a replay line or the token, even when GitHub's error message echoes them.
 
@@ -873,6 +878,7 @@ def run_tests(tmp):
     replayed_ci_shard(mini)
     replay_spellings()
     shared_first_seed(mini)
+    expired_wait_site(mini, finding)
 
     # 16. Nothing printed, and no ledger, holds a seed, a held log's name, a replay line or the
     # token.
@@ -1649,6 +1655,171 @@ def shared_first_seed(mini):
           refusal("20261122T100511Z-%s.log" % first, twin) ==
           "windows.tsv holds conflicting held rows for it",
           refusal("20261122T100511Z-%s.log" % first, twin))
+
+
+def expired_wait_site(mini, finding):
+    """23. The expired wait's site: wait_site keeps a budget-expired message's lowercase words and
+    replaces every number with `<n>` and every other token with `<value>`, dropping a leading seed
+    clause and stopping at the first clause end. A filed budget cause's advisory description holds
+    the site right after the driver and nowhere else; a finding of another kind, and a budget log
+    whose message has no marker line, hold no site; neither a site nor the words of one reaches an
+    output or the ledger. Every seed and message here is invented."""
+    finding = tracked(finding)
+
+    # Unit cases: one per row, each checked against the steps. Lines are bytes, as a log holds them.
+    rows = [
+        ("a bare message keeps its words and replaces its number",
+         b"budget-expired: fuzzer 3 never came back: system call 7 returned",
+         "fuzzer <n> never came back"),
+        ("a leading seed clause is dropped",
+         b"budget-expired: seed 0x5eed: fuzzer 2 never parked on its conductor channel: 2000 ms of "
+         b"the counter",
+         "fuzzer <n> never parked on its conductor channel"),
+        ("the marker after a seed clause is kept and a Debug body and a list fold",
+         b"syscall fuzzer: seed 0x1 step 3: budget-expired: Send { slot: 4, words: [1, 2] } should "
+         b"have woken actor 1 with Some(Answer { rets: [5] }); it did not answer (2000 ms)",
+         "<value> should have woken actor <n> with <value>"),
+        ("a message that opens with a seed and ends at a clause",
+         b"budget-expired: seed 0x9: actor 2 neither finished nor parked within the budget: 2000 ms",
+         "actor <n> neither finished nor parked within the budget"),
+        ("a parenthesized measurement folds and collapses after a placeholder",
+         b"budget-expired: teardown should have woken actor 1 with None (2000 ms of the counter)",
+         "teardown should have woken actor <n> with <value>"),
+        ("a replay suffix cuts the text and a leading seed goes",
+         b"budget-expired: seed 0xabc: child region 0x7f00 did not reclaim (replay: "
+         b"NIFE_SYSTEM_CALL_FUZZ_SEEDS=12:1)",
+         "child region <n> did not reclaim"),
+        ("a message of words alone keeps them all",
+         b"budget-expired: an actor thread outlived the run",
+         "an actor thread outlived the run"),
+        ("a quoted string folds to one value",
+         b'budget-expired: "secret words here" never came back',
+         "<value> never came back"),
+        ("a bare marker is none", b"budget-expired:", None),
+        ("a line with no marker is none", b"no marker here", None),
+        ("None is none", None, None),
+        ("an escaped quote folds with its quoted string",
+         b'budget-expired: input "abc\\" def ghi" should wake actor 1',
+         "input <value> should wake actor <n>"),
+        ("an unclosed quote drops what follows it",
+         b'budget-expired: actor 1 woke on "secret words here never came back',
+         "actor <n> woke on"),
+        ("a lone unclosed quote leaves no site",
+         b'budget-expired: "secret words here never came back', None),
+        ("an unclosed brace drops what follows it",
+         b"budget-expired: actor 1 with Send { slot: 4, words: [1, 2",
+         "actor <n> with <value>"),
+        ("uppercase words and a number map apart",
+         b"budget-expired: Actor 1 NEVER Parked",
+         "<value> <n> <value>"),
+        ("a non-ASCII word folds to a value",
+         "budget-expired: café wait 2 ran out".encode(),
+         "<value> wait <n> ran out"),
+        ("an undecodable byte sequence folds to a value",
+         b"budget-expired: \xff\xfe wait ran out",
+         "<value> wait ran out"),
+        ("a repeated marker is dropped",
+         b"budget-expired: budget-expired: actor 1 did not exit",
+         "actor <n> did not exit"),
+        ("a letter-only hexadecimal token is a number",
+         b"budget-expired: deadbeef cafe should have woken actor 1",
+         "<n> <n> should have woken actor <n>"),
+    ]
+    results = []
+    for name, line, want in rows:
+        got = MOD.wait_site(line)
+        results.append((name, got))
+        check("the site of %s" % name, got == want, (got, want))
+
+    # No site leaks a value: no digit, no seed, no replay line, and at most SITE_WORDS tokens.
+    bad = []
+    for name, got in results:
+        if got is None:
+            continue
+        if (any(ch.isdigit() for ch in got) or "seed" in got or "replay" in got or
+                "0x" in got or len(got.split()) > MOD.SITE_WORDS):
+            bad.append((name, got))
+    check("no site holds a digit, a seed, a replay line or more than SITE_WORDS tokens", not bad, bad)
+
+    # No value survives as a whole token: not from a quoted string, an unclosed group or a
+    # letter-only hexadecimal word.
+    words = ("def", "ghi", "secret", "words", "here", "slot", "deadbeef", "cafe")
+    leaks = []
+    for name, got in results:
+        if got is None:
+            continue
+        tokens = got.split()
+        for word in words:
+            if word in tokens:
+                leaks.append((word, got))
+    check("no result keeps a whole token from a quoted, unclosed or hexadecimal value", not leaks,
+          leaks)
+
+    # Two budget causes at two sites, each filed, each description holding its site after the driver.
+    logs = [budget_expired("7423%07d" % 0, 0, site="woken"),
+            budget_expired("7423%07d" % 10, 1, site="actor")]
+    e = mini("s23", logs)
+    texts = []
+    STUB.reset()
+    code, text = e.run("--dry-run")
+    texts.append(text)
+    sigs = sorted(cause_lines(text))
+    check("a dry run names both budget causes for a rule",
+          code == 0 and len(sigs) == 2, (code, sigs, text))
+    rules = [(sig, "file", "any", "2026-11-07", "selftest: file the budget causes") for sig in sigs]
+    write_rules(e.rules, rules)
+    code, text = e.run()
+    texts.append(text)
+    posts = [b["description"] for _, _, b, _ in creates()]
+    woken_line = "- Expired wait: `<value> should have woken actor <n> with <value>`"
+    actor_line = "- Expired wait: `invented actor <n> neither finished nor parked`"
+
+    def advisory(text):
+        return [d for d in posts if text in d]
+
+    def after_driver(description):
+        lines = description.split("\n")
+        for i, line in enumerate(lines[:-1]):
+            if line.startswith("- Driver: "):
+                return lines[i + 1]
+        return None
+
+    woken = advisory(woken_line)
+    check("the woken budget advisory's description holds its site right after the driver",
+          code == 0 and len(creates()) == 2 and len(woken) == 1 and
+          "- Class: held-budget-expired" in woken[0] and "- Driver: kernel-thread" in woken[0] and
+          after_driver(woken[0]) == woken_line, (code, woken, text))
+    actor = advisory(actor_line)
+    check("the actor budget advisory's description holds its site right after the driver",
+          len(actor) == 1 and "- Class: held-budget-expired" in actor[0] and
+          "- Driver: kernel-thread" in actor[0] and after_driver(actor[0]) == actor_line,
+          (actor, text))
+
+    # A finding of another kind, and a budget log with no marker line, hold no site.
+    e.add([finding("7424%07d" % 0)])
+    e.add([budget("7425%07d" % 0)])
+    before = len(creates())
+    code, text = e.run("--dry-run")
+    texts.append(text)
+    budget_sigs = [sig for sig, line in cause_lines(text).items() if "(budget)" in line]
+    check("a budget log with no marker line is a parked cause",
+          len(budget_sigs) == 1, (budget_sigs, text))
+    write_rules(e.rules, rules + [(budget_sigs[0], "file", "any", "2026-11-07",
+                                   "selftest: file the budget cause")])
+    code, text = e.run()
+    texts.append(text)
+    new = [b["description"] for _, _, b, _ in creates()[before:]]
+    check("a finding that is not a budget expiry files an advisory with no site",
+          any("- Class: held-finding" in d and "- Expired wait:" not in d for d in new), (code, new))
+    check("a budget advisory whose log has no marker line holds no site",
+          any("- Class: held-crash" in d and "- Expired wait:" not in d for d in new), (code, new))
+
+    # No site, and none of its words, reaches an output or the ledger.
+    hay = "\n".join(texts) + e.ledger_text()
+    planted = [woken_line.split("`")[1], actor_line.split("`")[1], "should have woken",
+               "neither finished"]
+    leaks = [p for p in planted if p in hay]
+    check("no output or ledger holds a site or the words of one", not leaks, leaks)
 
 
 if __name__ == "__main__":
