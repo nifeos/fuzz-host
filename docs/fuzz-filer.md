@@ -81,16 +81,16 @@ never enters the message.
 |---|---|---|
 | `replay` | a `held-finding` (a `replay:` line) that is not budget expiry | yes |
 | `panic` | a `held-crash`, or a `held-hang` that panicked before its bound ran out | yes |
-| `budget` | a `held-budget-expired` row (the guest's tick budget ran out), or any other class whose message is the seeded drivers' tick budget giving up (the text of nife's `EveryCoreTickBudget`, for rows written before that class existed) | parked (a `file` rule of scope `replay-expired` files the logs whose quiet replay expired again) |
+| `budget` | a `held-budget-expired` row (the guest's tick budget ran out), or any other class whose message is the seeded drivers' tick budget giving up (the text of nife's `EveryCoreTickBudget`, for rows written before that class existed) | parked (a `file` rule of scope `replay-expired` files a cause from a log whose quiet replay expired again; its advisory then covers the cause's other logs) |
 | `hang` | a `held-hang` with no panic and no replay line | parked |
 
 A parked cause is never filed on its own. A guest that runs out its bound with no panic, and a wait
 that ran out of ticks, are as likely the host as the kernel, and a hang's last line is a weak
 signature. Each run prints every parked cause by signature, kind and count, and the logs stay in
 the held directory, so the daily report keeps counting them, until a person writes a rule: `file`
-to file it (for a budget expiry, scope `replay-expired` files only the logs whose quiet replay
-expired again; [The quiet replay's verdict](#the-quiet-replays-verdict)), or `suppress` to set it
-aside.
+to file it (for a budget expiry, scope `replay-expired` files a cause from a log whose quiet replay
+expired again, and the cause's other logs are then covered by its advisory;
+[The quiet replay's verdict](#the-quiet-replays-verdict)), or `suppress` to set it aside.
 
 ### Joining a log to its row
 
@@ -139,9 +139,10 @@ reaches the copy in a pull request here that cites the landed nife commit.
 | `replay-clean` | the replay finished, or ended with no budget expiry |
 | `replay-unconfirmed` | the host was never quiet within its tries, or the replay could not build |
 
-A verdict files nothing by itself: the log stays parked. A `file` rule of scope
-`replay-expired` files the logs of its signature whose verdict is `replay-expired`, and leaves
-the rest parked; a `file` rule of scope `any` files them all; a suppression wins over both. A
+A verdict files nothing by itself: the cause stays parked. A `file` rule of scope
+`replay-expired` files a cause whose logs include one with that verdict, from that log; until
+then the cause stays parked, and once filed its advisory covers the cause's other logs, whatever
+their verdicts. A `file` rule of scope `any` files them all; a suppression wins over both. A
 verdict counts only for a `held-budget-expired` row. Each run's line for a parked
 held-budget-expired cause counts its logs' verdicts (`quiet replays: <n> expired, <n> clean,
 <n> unconfirmed, <n> none`), and an advisory for a log with a verdict names it
@@ -587,9 +588,9 @@ listing alone to avoid filing twice.
   commit: a log is refused unless a row of its seed started when it did, within ROW_START_SLACK.
   Joining by commit waits for the supervisor to write the commit into the log.
 - The verdict row's checks and words are copies of nife's `helpers/fuzz_windows.py`, held to a copy
-  of nife's example rows in the selftest, which a pull request here refreshes when nife's change;
-  until then a reworded verdict is refused by name. Verdict rows that disagree are refused, so a
-  window replayed twice with two verdicts needs a person.
+  of nife's example rows in the selftest, which a pull request here refreshes when nife's copy
+  changes; until then a reworded verdict is refused by name. Verdict rows that disagree are
+  refused, so a window replayed twice with two verdicts needs a person.
 - A change to the normalization re-keys the causes whose messages it touches. A filed finding still
   covers the cause of its own log while that log is held; a ledger cause line under the old key
   covers nothing new.

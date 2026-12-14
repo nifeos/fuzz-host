@@ -29,17 +29,19 @@ log that has none yet. It is a plain program, not an agent and not a language mo
   drivers' tick budget giving up (whatever its class), `hang` when it has no panic and no replay line, else `replay` (a
   held-finding) or `panic`. Replay and panic causes are filed. Budget and hang causes are parked:
   each run counts them by signature and files none, unless a rule says `file` (a `file` rule of
-  scope `replay-expired` files only the logs whose quiet replay expired again).
+  scope `replay-expired` files a cause from a log whose quiet replay expired again, and the
+  cause's other logs are then covered by that advisory; see below).
 - nife's supervisor replays a held-budget-expired window once on a quiet host and writes its
   verdict to windows.tsv as a row of its own: slot `quiet-replay`, status `replay-expired`,
   `replay-clean` or `replay-unconfirmed`, and the held row's own driver, first seed and commit,
   which name the window it judges (nife's `helpers/fuzz_windows.py` defines the row; the selftest
   reads a copy of its example rows). A verdict files nothing by itself: a `file` rule of scope
-  `replay-expired` files the logs of its signature whose verdict is `replay-expired`. A parked
-  held-budget-expired cause's line counts its logs' verdicts, and an advisory names its log's
-  verdict. A log that a verdict names is refused when the verdict is not one this filer knows, its
-  verdict rows disagree, more than one held row could be the one it names, or the verdict is older
-  than its row (describe).
+  `replay-expired` files a cause whose logs include one with that verdict, from that log; until
+  then the cause stays parked, and once filed its advisory covers the cause's other logs, whatever
+  their verdicts. A parked held-budget-expired cause's line counts its logs' verdicts, and an
+  advisory names its log's verdict. A log that a verdict names is refused when the verdict is not
+  one this filer knows, its verdict rows disagree, more than one held row could be the one it
+  names, or the verdict is older than its row (describe).
 - The rules file (`/usr/local/etc/fuzz-filer/rules.tsv`, installed root-owned from this
   repository's `etc/fuzz-filer/rules.tsv`) holds reviewed rules: `suppress` a signature (never
   filed; never covers a cause), `file` a parked one, or `archive` a cause that is already filed
@@ -142,9 +144,9 @@ BUGS
   commit: a log is refused unless a row of its seed started when it did, within ROW_START_SLACK.
   Joining by commit waits for the supervisor to write the commit into the log.
 - The verdict row's checks and words are copies of nife's `helpers/fuzz_windows.py`, held to a copy
-  of nife's example rows in the selftest, which a pull request here refreshes when nife's change;
-  until then a reworded verdict is refused by name. Verdict rows that disagree are refused, so a
-  window replayed twice with two verdicts needs a person.
+  of nife's example rows in the selftest, which a pull request here refreshes when nife's copy
+  changes; until then a reworded verdict is refused by name. Verdict rows that disagree are
+  refused, so a window replayed twice with two verdicts needs a person.
 - A change to template_of re-keys the causes whose messages it touches. A filed finding still
   covers the cause of its own log while that log is held; a cause line under the old key covers
   nothing new.

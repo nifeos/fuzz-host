@@ -1981,6 +1981,44 @@ def quiet_replay_verdict(mini):
           any("- Quiet replay: `replay-clean`" in d for d in descriptions),
           (code, descriptions, text))
 
+    # B2. One cause, two budget-expired logs of one signature, one verdict each: the rule files
+    # the cause from its expired log, and its advisory covers the clean log, which is not parked.
+    m = mini("s24m", [])
+    clean_first, expired_first = "7424700000", "7424800000"
+    shared_commit = "ddd4444ddd44"
+    with open(os.path.join(m.home, "state", "windows.tsv"), "w") as w:
+        for row in (("2026-12-14T10:01:01Z", "kernel-thread", "0", clean_first, "0", "61000",
+                     "held-budget-expired", shared_commit),
+                    ("2026-12-14T11:00:00Z", "kernel-thread", "quiet-replay", clean_first, "0",
+                     "95000", "replay-clean", shared_commit),
+                    ("2026-12-14T10:02:01Z", "kernel-thread", "0", expired_first, "0", "61000",
+                     "held-budget-expired", shared_commit),
+                    ("2026-12-14T11:05:00Z", "kernel-thread", "quiet-replay", expired_first, "0",
+                     "190000", "replay-expired", shared_commit)):
+            w.write("\t".join(row) + "\n")
+    held_log(m.held, clean_first, budget_expired(clean_first, 0, site="actor")[4],
+             started="20261214T100000Z")
+    held_log(m.held, expired_first, budget_expired(expired_first, 4, site="actor")[4],
+             started="20261214T100100Z")
+    STUB.reset()
+    code, text = m.run("--dry-run")
+    texts.append(text)
+    mixed = next((key for key, line in cause_lines(text).items()
+                  if "2 held logs" in line and
+                  line.endswith("1 expired, 1 clean, 0 unconfirmed, 0 none)")), "")
+    write_rules(m.rules, [(mixed, "file", "replay-expired", "2026-12-14", "selftest")])
+    STUB.reset()
+    code, text = m.run()
+    texts.append(text)
+    descriptions = [b["description"] for _, _, b, _ in creates()]
+    expired_body = next((d for d in descriptions if "- Quiet replay: `replay-expired`" in d), "")
+    check("a replay-expired rule files the cause from its expired log, and its other log is "
+          "covered, not parked",
+          code == 0 and len(creates()) == 1 and
+          "- Class: held-budget-expired" in expired_body and
+          "2 held logs, one advisory" in cause_lines(text).get(mixed, ""),
+          (code, descriptions, text))
+
     s = mini("s24s", [])
     shutil.copy(FIXTURE, os.path.join(s.home, "state", "windows.tsv"))
     held_log(s.held, "11000000001",
@@ -2011,7 +2049,8 @@ def quiet_replay_verdict(mini):
             refusal = None
         except MOD.Refusal as err:
             refusal = str(err)
-        check("a %s rule may not take the replay-expired scope" % action,
+        check("%s %s rule may not take the replay-expired scope" % (
+            "an" if action[0] in "aeiou" else "a", action),
               refusal == ("the rules file's line 1 is not a rule (only a file rule takes "
                           "replay-expired, not %s); nothing is filed until a person mends it"
                           % action), refusal)
@@ -2121,12 +2160,14 @@ def quiet_replay_verdict(mini):
     written = [("20261214T000059Z", "12000000000"), ("20261214T000251Z", "13000000000"),
                ("20261213T235900Z", "10000001000"), ("20261214T000359Z", "11000000001"),
                ("20261214T000459Z", "12000000013"), ("20261214T000559Z", "13000000001"),
-               ("20261214T000359Z", "11000000001")]
+               ("20261214T000359Z", "11000000001"), ("20261214T100000Z", "7424700000"),
+               ("20261214T100100Z", "7424800000")]
     held_names = ["%s-%s.log" % (started, seed) for started, seed in written]
     seeds = ["10000001000", "11000000001", "12000000000", "12000000013", "13000000000",
              "13000000001", "12000000011", str(11000000001 + 7), str(12000000013 + 8),
-             str(13000000001 + 9)]
-    hay = "\n".join(texts) + e.ledger_text() + s.ledger_text()
+             str(13000000001 + 9), "7424700000", "7424800000", str(7424700000 + 7),
+             str(7424800000 + 11)]
+    hay = "\n".join(texts) + e.ledger_text() + s.ledger_text() + m.ledger_text()
     planted = seeds + held_names + ["7424500000", "7424600000"]
     leaks = sorted({p for p in planted if p in hay})
     check("no output of the verdict section holds a seed or a log name", not leaks, leaks)
