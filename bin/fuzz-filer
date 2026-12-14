@@ -118,9 +118,11 @@ BUGS
 - Words stay in a signature, Debug type and variant names included: a wait site whose message
   prints `Some(Parked)` in one log and `None` in another is two causes.
 - The expired wait's site is cut from nife's `budget-expired:` messages by their shape: lowercase
-  words kept, a clause ended by `:` or `;`. A message reworded so that an input prints as a
-  lowercase word, or so that its site follows a clause, puts that word in the description or leaves
-  the site short. The description is private to the advisory, and the site never leaves it.
+  words kept, a clause ended by `:` or `;`, a token of four or more letters from a to f written as a
+  number. A message reworded so that an input prints as a lowercase word outside quotes or
+  brackets, or so that its site follows a clause, puts that word in the description or leaves the
+  site short. A word such as `added` prints as `<n>`. The description is private to the advisory,
+  and the site never leaves it.
 - A change to template_of re-keys the causes whose messages it touches. A filed finding still
   covers the cause of its own log while that log is held; a cause line under the old key covers
   nothing new.
@@ -259,11 +261,16 @@ SITE_WORDS = 12
 # A leading `seed <x>:` or `seed <x> step <n>:` clause.
 SITE_SEED_CLAUSE = re.compile(r"^\s*seed\s+\S+(?:\s+step\s+\S+)?:\s*")
 # An innermost quoted string, bracketed list, braced body or parenthesized group.
-SITE_GROUP = re.compile(r'"[^"]*"|\[[^\[\]{}()]*\]|\{[^\[\]{}()]*\}|\([^\[\]{}()]*\)')
+SITE_GROUP = re.compile(r'"(?:[^"\\]|\\.)*"|\[[^\[\]{}()]*\]|\{[^\[\]{}()]*\}|\([^\[\]{}()]*\)')
+# A quote or opening bracket left after the fold: a group the line never closes.
+SITE_OPEN = re.compile(r'["(\[{]')
 # A lowercase word.
 SITE_WORD = re.compile(r"[a-z][a-z'-]*")
 # A number, hexadecimal or decimal.
 SITE_NUMBER = re.compile(r"0[xX][0-9a-fA-F]+|[0-9]+")
+# A token of four or more letters from a to f: a bare hexadecimal value, so it is replaced, as a
+# number is.
+SITE_HEX_WORD = re.compile(r"[a-f]{4,}")
 # A log's kind, read from its cause (kind_of): replay, panic, budget or hang. These two are filed
 # when nothing in the rules says otherwise; the others are parked, counted every run and never filed
 # unless a rule says `file`.
@@ -975,8 +982,10 @@ def wait_site(line):
     """The expired wait's site from a log's first `budget-expired:` line, for the advisory's
     description only. It keeps the message's lowercase words and replaces every number with `<n>`
     and every other token (a Debug name, a folded group, a quoted string) with `<value>`, so no seed,
-    address, input or measurement survives. It stops at the first clause end, at the word `seed`, or
-    after SITE_WORDS tokens. `line` is bytes or None; the result is a str or None."""
+    address, input or measurement survives. Any further marker that opens the text is dropped, a
+    quoted string may hold escaped quotes, and what follows a quote or opening bracket left unclosed
+    after the fold is dropped. It stops at the first clause end, at the word `seed`, or after
+    SITE_WORDS tokens. `line` is bytes or None; the result is a str or None."""
     if line is None:
         return None
     text = line.decode(errors="replace")
@@ -984,9 +993,14 @@ def wait_site(line):
     if at < 0:
         return None
     text = text[at + len(BUDGET_MARKER):]
+    while text.lstrip().startswith(BUDGET_MARKER):
+        text = text.lstrip()[len(BUDGET_MARKER):]
     text = text.split("(replay:", 1)[0]
     text = SITE_SEED_CLAUSE.sub("", text, count=1)
     text = fold(SITE_GROUP, text, "\x01")
+    m = SITE_OPEN.search(text)
+    if m:
+        text = text[:m.start()]
     tokens = []
     for token in text.split():
         core = token.rstrip(":;,.")
@@ -997,10 +1011,10 @@ def wait_site(line):
             if ends:
                 break
             continue
-        if SITE_WORD.fullmatch(core):
-            word = core
-        elif SITE_NUMBER.fullmatch(core):
+        if SITE_HEX_WORD.fullmatch(core) or SITE_NUMBER.fullmatch(core):
             word = "<n>"
+        elif SITE_WORD.fullmatch(core):
+            word = core
         else:
             word = "<value>"
         if not (word == "<value>" and tokens and tokens[-1] == "<value>"):

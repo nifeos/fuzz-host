@@ -1666,42 +1666,68 @@ def expired_wait_site(mini, finding):
     output or the ledger. Every seed and message here is invented."""
     finding = tracked(finding)
 
-    # Unit cases: one per row, each checked against the steps.
+    # Unit cases: one per row, each checked against the steps. Lines are bytes, as a log holds them.
     rows = [
         ("a bare message keeps its words and replaces its number",
-         "budget-expired: fuzzer 3 never came back: system call 7 returned",
+         b"budget-expired: fuzzer 3 never came back: system call 7 returned",
          "fuzzer <n> never came back"),
         ("a leading seed clause is dropped",
-         "budget-expired: seed 0x5eed: fuzzer 2 never parked on its conductor channel: 2000 ms of "
-         "the counter",
+         b"budget-expired: seed 0x5eed: fuzzer 2 never parked on its conductor channel: 2000 ms of "
+         b"the counter",
          "fuzzer <n> never parked on its conductor channel"),
         ("the marker after a seed clause is kept and a Debug body and a list fold",
-         "syscall fuzzer: seed 0x1 step 3: budget-expired: Send { slot: 4, words: [1, 2] } should "
-         "have woken actor 1 with Some(Answer { rets: [5] }); it did not answer (2000 ms)",
+         b"syscall fuzzer: seed 0x1 step 3: budget-expired: Send { slot: 4, words: [1, 2] } should "
+         b"have woken actor 1 with Some(Answer { rets: [5] }); it did not answer (2000 ms)",
          "<value> should have woken actor <n> with <value>"),
         ("a message that opens with a seed and ends at a clause",
-         "budget-expired: seed 0x9: actor 2 neither finished nor parked within the budget: 2000 ms",
+         b"budget-expired: seed 0x9: actor 2 neither finished nor parked within the budget: 2000 ms",
          "actor <n> neither finished nor parked within the budget"),
         ("a parenthesized measurement folds and collapses after a placeholder",
-         "budget-expired: teardown should have woken actor 1 with None (2000 ms of the counter)",
+         b"budget-expired: teardown should have woken actor 1 with None (2000 ms of the counter)",
          "teardown should have woken actor <n> with <value>"),
         ("a replay suffix cuts the text and a leading seed goes",
-         "budget-expired: seed 0xabc: child region 0x7f00 did not reclaim (replay: "
-         "NIFE_SYSTEM_CALL_FUZZ_SEEDS=12:1)",
+         b"budget-expired: seed 0xabc: child region 0x7f00 did not reclaim (replay: "
+         b"NIFE_SYSTEM_CALL_FUZZ_SEEDS=12:1)",
          "child region <n> did not reclaim"),
         ("a message of words alone keeps them all",
-         "budget-expired: an actor thread outlived the run",
+         b"budget-expired: an actor thread outlived the run",
          "an actor thread outlived the run"),
         ("a quoted string folds to one value",
-         'budget-expired: "secret words here" never came back',
+         b'budget-expired: "secret words here" never came back',
          "<value> never came back"),
-        ("a bare marker is none", "budget-expired:", None),
-        ("a line with no marker is none", "no marker here", None),
+        ("a bare marker is none", b"budget-expired:", None),
+        ("a line with no marker is none", b"no marker here", None),
         ("None is none", None, None),
+        ("an escaped quote folds with its quoted string",
+         b'budget-expired: input "abc\\" def ghi" should wake actor 1',
+         "input <value> should wake actor <n>"),
+        ("an unclosed quote drops what follows it",
+         b'budget-expired: actor 1 woke on "secret words here never came back',
+         "actor <n> woke on"),
+        ("a lone unclosed quote leaves no site",
+         b'budget-expired: "secret words here never came back', None),
+        ("an unclosed brace drops what follows it",
+         b"budget-expired: actor 1 with Send { slot: 4, words: [1, 2",
+         "actor <n> with <value>"),
+        ("uppercase words and a number map apart",
+         b"budget-expired: Actor 1 NEVER Parked",
+         "<value> <n> <value>"),
+        ("a non-ASCII word folds to a value",
+         "budget-expired: café wait 2 ran out".encode(),
+         "<value> wait <n> ran out"),
+        ("an undecodable byte sequence folds to a value",
+         b"budget-expired: \xff\xfe wait ran out",
+         "<value> wait ran out"),
+        ("a repeated marker is dropped",
+         b"budget-expired: budget-expired: actor 1 did not exit",
+         "actor <n> did not exit"),
+        ("a letter-only hexadecimal token is a number",
+         b"budget-expired: deadbeef cafe should have woken actor 1",
+         "<n> <n> should have woken actor <n>"),
     ]
     results = []
     for name, line, want in rows:
-        got = MOD.wait_site(line.encode() if line is not None else None)
+        got = MOD.wait_site(line)
         results.append((name, got))
         check("the site of %s" % name, got == want, (got, want))
 
@@ -1714,6 +1740,20 @@ def expired_wait_site(mini, finding):
                 "0x" in got or len(got.split()) > MOD.SITE_WORDS):
             bad.append((name, got))
     check("no site holds a digit, a seed, a replay line or more than SITE_WORDS tokens", not bad, bad)
+
+    # No value survives as a whole token: not from a quoted string, an unclosed group or a
+    # letter-only hexadecimal word.
+    words = ("def", "ghi", "secret", "words", "here", "slot", "deadbeef", "cafe")
+    leaks = []
+    for name, got in results:
+        if got is None:
+            continue
+        tokens = got.split()
+        for word in words:
+            if word in tokens:
+                leaks.append((word, got))
+    check("no result keeps a whole token from a quoted, unclosed or hexadecimal value", not leaks,
+          leaks)
 
     # Two budget causes at two sites, each filed, each description holding its site after the driver.
     logs = [budget_expired("7423%07d" % 0, 0, site="woken"),
