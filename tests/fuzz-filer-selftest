@@ -269,11 +269,23 @@ def write_token(path, perms="repository_advisories:write", repos="nifeos/nife", 
 def held_log(held, first, lines, started=None):
     """Write a held log named, as the supervisor names it, by its window's start and first seed.
     The start defaults to a valid time derived from the seed."""
-    started = started or "20261103T%02d%02d00Z" % (int(first[3:5]) % 24, int(first[5:7]) % 60)
+    started = started or default_start(first)
     name = "%s-%s.log" % (started, first)
     with open(os.path.join(held, name), "w") as f:
         f.write("\n".join(lines) + "\n")
     return name
+
+
+def default_start(first):
+    """held_log's default start for a first seed."""
+    return "20261103T%02d%02d00Z" % (int(first[3:5]) % 24, int(first[5:7]) % 60)
+
+
+def row_end(started, ms):
+    """A row's `utc` for a window that started at `started` (a held log name's time) and ran
+    `ms` milliseconds."""
+    t = datetime.strptime(started, "%Y%m%dT%H%M%SZ") + timedelta(milliseconds=int(ms))
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def write_rules(path, rules=(), mode=0o644):
@@ -313,14 +325,14 @@ class Env:
                 "continuous-fuzz: slot 0: kernel-thread, seeds from %s, accelerator kvm, image x"
                 % f["finding"],
                 "syscall fuzzer: seed 0x1 step 3: shadow mismatch (replay: "
-                "NIFE_SYSCALL_FUZZ_SEEDS=%s:1)" % REPLAY_SEED]),
+                "NIFE_SYSCALL_FUZZ_SEEDS=%s:1)" % REPLAY_SEED], started="20261103T015859Z"),
             held_log(self.held, f["crash"], [
                 "continuous-fuzz: slot 1: confined, seeds from %s, accelerator kvm, image x"
-                % f["crash"], "kernel PANIC at somewhere"]),
+                % f["crash"], "kernel PANIC at somewhere"], started="20261103T025859Z"),
             held_log(self.held, f["hang"], [
                 "continuous-fuzz: slot 2: kernel-thread, seeds from %s, accelerator kvm, image x"
                 % f["hang"], "kernel PANIC at elsewhere, then the guest halts",
-                "(no end line: the bound ran out)"]),
+                "(no end line: the bound ran out)"], started="20261103T035500Z"),
         ]
 
     def setup(self, tmp):
@@ -456,7 +468,8 @@ def run_tests(tmp):
         w.write("\t".join(("2026-11-03T05:00:00Z", "confined", "3", first, "0", "61000",
                            "held-crash", COMMIT)) + "\n")
     held_log(env.held, first, ["continuous-fuzz: slot 3: confined, seeds from %s, accelerator "
-                               "kvm, image x" % first, "panicked at the disco"])
+                               "kvm, image x" % first, "panicked at the disco"],
+             started="20261103T045859Z")
     STUB.requests = []
     STUB.mode = "drop-after-create"
     code, text = env.run()
@@ -701,8 +714,9 @@ def run_tests(tmp):
         with open(os.path.join(e.home, "state", "windows.tsv"), "a") as w:
             for k, spec in enumerate(specs):
                 first, driver, status, commit, lines = spec[:5]
-                w.write("\t".join(("2026-11-03T01:00:00Z", driver, "0", first, "1", "61000",
-                                   status, commit)) + "\n")
+                w.write("\t".join((row_end(spec[5] if len(spec) > 5 else default_start(first),
+                                            61000), driver, "0", first, "1", "61000", status,
+                                   commit)) + "\n")
                 name = held_log(e.held, first, lines, *spec[5:])
                 path = os.path.join(e.held, name)
                 os.utime(path, (base_time + k * 10, base_time + k * 10))
@@ -1531,7 +1545,8 @@ def replayed_ci_shard(mini):
         "continuous-fuzz: replay of CI shard 1: confined, seeds from %s, accelerator kvm, "
         "image x" % first,
         "[PANIC] panicked at system_tests/src/user/invented_tests.rs:1:1:",
-        "fuzzer: invented mismatch (replay: NIFE_CONFINED_FUZZ_SEEDS=%s:1)" % seed])
+        "fuzzer: invented mismatch (replay: NIFE_CONFINED_FUZZ_SEEDS=%s:1)" % seed],
+        started="20261110T015859Z")
     STUB.reset()
     code, text = e.run()
     posts = creates()
@@ -1550,7 +1565,8 @@ def replay_spellings():
     variable and one no driver uses are refused, each with its own message. The seed is invented."""
     log_name = "20261121T180000Z-1000000.log"
     CAUSE = ("system_tests/src/user/invented_tests.rs", "invented")
-    windows = {"1000000": [("2026-11-21T18:00:00Z", "kernel-thread", "830de0623", "held-finding")]}
+    windows = {"1000000": [("2026-11-21T18:01:01Z", "kernel-thread", "830de0623", "held-finding",
+                            "61000")]}
     base = "system call fuzzer: seed 0x6f step 3: a slot differs (replay: %s=1000041:1)"
 
     def attempt(variable):
@@ -1576,8 +1592,8 @@ def replay_spellings():
               found is not None and reproducer(found) == want,
               reproducer(found) if found else refusal)
     # A row with no replay line takes the current pair.
-    crash_windows = {"1000000": [("2026-11-21T18:00:00Z", "kernel-thread", "830de0623",
-                                  "held-crash")]}
+    crash_windows = {"1000000": [("2026-11-21T18:01:01Z", "kernel-thread", "830de0623",
+                                  "held-crash", "61000")]}
     found = MOD.describe(log_name, "0" * 64, None, None, crash_windows, CAUSE)
     check("a range reproducer takes the current spelling",
           reproducer(found) == "NIFE_SYSTEM_CALL_FUZZ_SEEDS=1000000:1000000 "
