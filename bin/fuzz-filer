@@ -59,7 +59,9 @@ log that has none yet. It is a plain program, not an agent and not a language mo
   of `<= <commit>`, the commit the window ran at. It sets no `patched_versions`, because no fix is
   known when a finding is filed. GitHub refuses to publish an advisory without a package and range.
 - The advisory's description holds the class, the driver, the commit, the seed (or, for a crash or
-  a hang, the window's first seed and count) and the one-line replay command. Its summary holds the
+  a hang, the window's first seed and count) and the one-line replay command, and, for a budget
+  expiry whose log has a `budget-expired:` line, the expired wait's site (wait_site): the message's
+  leading words with every number, Debug value and seed replaced. Its summary holds the
   finding id and the class and no seed. It never holds the signature or the panic.
 - The classes are the supervisor's held statuses: held-finding, held-crash, held-hang and
   held-budget-expired. A held-budget-expired log is seeded like a held-finding when it has a replay
@@ -71,8 +73,9 @@ root, has a mode other than 0440, has a group other than `fuzz-token-filer`, rec
 other than `repository_advisories:write` or repositories other than `nifeos/nife`, or expires in
 less than 10 minutes.
 
-It never writes a seed, an input, a held log's name, a panic message or file, a signature's fields
-or an advisory body to standard output, standard error, the journal or the ledger. Its lines name
+It never writes a seed, an input, a held log's name, a panic message or file, a signature's fields,
+an expired wait's site or an advisory body to standard output, standard error, the journal or the
+ledger. Its lines name
 finding ids, signature short forms, ages, advisory ids, held class names, counts and HTTP statuses. Every message, GitHub's included, passes through a filter that replaces each seed,
 held log name and token it has seen.
 
@@ -99,7 +102,8 @@ https://api.github.com and plain http to a literal loopback address and nothing 
 HTTP redirect is refused.
 
 Name: provisional, as are the subcommands, the paths, the finding id's form, the package name, the
-range's form, the summary's wording, the kinds, the rule actions and scopes, and the archive's path.
+range's form, the summary's wording, the kinds, the rule actions and scopes, the archive's path and
+the description's `Expired wait:` line.
 docs/fuzz-filer.md has the install steps.
 
 BUGS
@@ -113,6 +117,10 @@ BUGS
   words are two parked causes.
 - Words stay in a signature, Debug type and variant names included: a wait site whose message
   prints `Some(Parked)` in one log and `None` in another is two causes.
+- The expired wait's site is cut from nife's `budget-expired:` messages by their shape: lowercase
+  words kept, a clause ended by `:` or `;`. A message reworded so that an input prints as a
+  lowercase word, or so that its site follows a clause, puts that word in the description or leaves
+  the site short. The description is private to the advisory, and the site never leaves it.
 - A change to template_of re-keys the causes whose messages it touches. A filed finding still
   covers the cause of its own log while that log is held; a cause line under the old key covers
   nothing new.
@@ -245,6 +253,17 @@ HANG_FILE = "(hang)"
 BUDGET_PLACEHOLDER = "<budget>"
 # The word nife's drivers open every budget expiry's message with (BUDGET_EXPIRED_MARKER there).
 BUDGET_MARKER = "budget-expired:"
+BUDGET_MARKER_BYTES = BUDGET_MARKER.encode()
+# The most tokens a site keeps.
+SITE_WORDS = 12
+# A leading `seed <x>:` or `seed <x> step <n>:` clause.
+SITE_SEED_CLAUSE = re.compile(r"^\s*seed\s+\S+(?:\s+step\s+\S+)?:\s*")
+# An innermost quoted string, bracketed list, braced body or parenthesized group.
+SITE_GROUP = re.compile(r'"[^"]*"|\[[^\[\]{}()]*\]|\{[^\[\]{}()]*\}|\([^\[\]{}()]*\)')
+# A lowercase word.
+SITE_WORD = re.compile(r"[a-z][a-z'-]*")
+# A number, hexadecimal or decimal.
+SITE_NUMBER = re.compile(r"0[xX][0-9a-fA-F]+|[0-9]+")
 # A log's kind, read from its cause (kind_of): replay, panic, budget or hang. These two are filed
 # when nothing in the rules says otherwise; the others are parked, counted every run and never filed
 # unless a rule says `file`.
@@ -827,9 +846,10 @@ def read_windows(path):
 
 
 def held_logs(held):
-    """[(name, sha256 hex, mtime, replay match or None, slot match or None, cause)] for each regular
-    file under the held directory, where cause is (panic source file, message template); see
-    cause_of. It reads each log once, under the held directory whose name is the supervisor's, and the count of other entries."""
+    """[(name, sha256 hex, mtime, replay match or None, slot match or None, cause, budget line or
+    None)] for each regular file under the held directory, where cause is (panic source file, message
+    template); see cause_of. The budget line is the first guest line holding `budget-expired:` outside
+    a thread dump. It reads each log once, under the held directory whose name is the supervisor's, and the count of other entries."""
     try:
         st = os.lstat(held)
     except OSError as e:
@@ -859,6 +879,7 @@ def held_logs(held):
             h = hashlib.sha256()
             replay = slot = None
             panic = after = marked = tail = None
+            budget = None
             in_dump = False
             for raw in f:
                 h.update(raw)
@@ -868,6 +889,9 @@ def held_logs(held):
                     in_dump = not DUMP_END.match(raw)
                 elif raw.strip() and not HOST_LINE.match(raw):
                     tail = raw[:MAX_LINE]
+                if budget is None and not in_dump and BUDGET_MARKER_BYTES in raw and \
+                        not HOST_LINE.match(raw):
+                    budget = raw[:MAX_LINE]
                 if panic is not None and after is None:
                     after = raw[:MAX_LINE]
                 if panic is None and (b"panicked at" in raw or b"PANIC" in raw):
@@ -881,7 +905,7 @@ def held_logs(held):
         if replay:
             secret(replay.group(2).decode())
         out.append((name, h.hexdigest(), fst.st_mtime, replay, slot,
-                    cause_of(panic, after, marked, tail)))
+                    cause_of(panic, after, marked, tail), budget))
     return out, other
 
 
@@ -945,6 +969,45 @@ def kind_of(status, cause):
     if cause[0] == HANG_FILE:
         return "hang"
     return "replay" if status == "held-finding" else "panic"
+
+
+def wait_site(line):
+    """The expired wait's site from a log's first `budget-expired:` line, for the advisory's
+    description only. It keeps the message's lowercase words and replaces every number with `<n>`
+    and every other token (a Debug name, a folded group, a quoted string) with `<value>`, so no seed,
+    address, input or measurement survives. It stops at the first clause end, at the word `seed`, or
+    after SITE_WORDS tokens. `line` is bytes or None; the result is a str or None."""
+    if line is None:
+        return None
+    text = line.decode(errors="replace")
+    at = text.find(BUDGET_MARKER)
+    if at < 0:
+        return None
+    text = text[at + len(BUDGET_MARKER):]
+    text = text.split("(replay:", 1)[0]
+    text = SITE_SEED_CLAUSE.sub("", text, count=1)
+    text = fold(SITE_GROUP, text, "\x01")
+    tokens = []
+    for token in text.split():
+        core = token.rstrip(":;,.")
+        ends = core != token
+        if core == "seed":
+            break
+        if not core:
+            if ends:
+                break
+            continue
+        if SITE_WORD.fullmatch(core):
+            word = core
+        elif SITE_NUMBER.fullmatch(core):
+            word = "<n>"
+        else:
+            word = "<value>"
+        if not (word == "<value>" and tokens and tokens[-1] == "<value>"):
+            tokens.append(word)
+        if ends or len(tokens) >= SITE_WORDS:
+            break
+    return " ".join(tokens) if tokens else None
 
 
 def signature_of(driver, status, cause):
@@ -1030,7 +1093,7 @@ def advisory_body(f):
         seed_line = "- Seed range (first:count): `%s`" % f["seeds"]
     replay = ("%s=%s NIFE_TEST_FILTER=%s NIFE_TEST_FILTER_ACROSS_IMAGES=1 cargo xtask test"
               % (f["variable"], f["seeds"], f["filter"]))
-    description = "\n".join([
+    lines = [
         "A finding of nife's continuous fuzz host, filed by fuzz-filer, a program on the host. "
         "It stays private until a person publishes it after the fix, or until 90 days after "
         "this report.",
@@ -1038,6 +1101,10 @@ def advisory_body(f):
         "- Finding: %s" % f["finding"],
         "- Class: %s" % f["class"],
         "- Driver: %s" % f["driver"],
+    ]
+    if f.get("site"):
+        lines.append("- Expired wait: `%s`" % f["site"])
+    lines += [
         "- Commit: %s" % f["commit"],
         seed_line,
         "- Held at: %s" % f["held_at"],
@@ -1050,7 +1117,8 @@ def advisory_body(f):
         "",
         "Never copy the seed, the replay line or the guest's output into a pull request, an issue, "
         "a commit message or any other public text before this advisory is published.",
-    ])
+    ]
+    description = "\n".join(lines)
     return {
         "summary": "Held fuzz finding %s (%s, %s driver)" % (f["finding"], f["class"],
                                                              f["driver"]),
@@ -1120,7 +1188,7 @@ def read_findings(home, ledger, rules, now):
         say("the held directory holds %d entries that are not held logs; they are not read"
             % other, err=True)
     refused, seen, entries, names, reasons = 0, set(), [], {}, {}
-    for name, digest, mtime, replay, slot, cause in sorted(logs, key=lambda e: (e[2], e[0])):
+    for name, digest, mtime, replay, slot, cause, budget in sorted(logs, key=lambda e: (e[2], e[0])):
         fid = digest[:16]
         age = age_text(now - mtime)
         # Every name a finding's bytes are held under, so `archive` moves each copy.
@@ -1140,6 +1208,7 @@ def read_findings(home, ledger, rules, now):
                     say("finding %s (held %s) is refused: %s" % (fid, age, e), err=True)
             continue
         f["names"] = names[fid]
+        f["site"] = wait_site(budget) if f["kind"] == "budget" else None
         action, line = disposition(rules, f)
         entries.append((f, age, mtime, action, line))
     for reason, ages in reasons.items():
