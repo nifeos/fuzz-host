@@ -5,7 +5,7 @@
 finding id's form, the package name `nife`, the range's form, the advisory's wording, the kinds, and
 the rules' actions and scopes, and `fuzz-host-install-rules` with its paths
 `/usr/local/sbin/fuzz-host-install-rules` and `/var/lib/fuzz-host-install-rules/` and its sudoers
-file name.*
+file name, and the description's `Expired wait:` line.*
 
 nife's continuous fuzz supervisor holds every window that is not clean: a `replay:` line (a
 shadow-model mismatch or an escape), a panic, a guest whose own tick budget ran out, or a guest that
@@ -165,7 +165,7 @@ To bring an archived log back, move it back into `state/held/` and drop the rule
 | field | value |
 |---|---|
 | summary | `Held fuzz finding <id> (<class>, <driver> driver)`; no seed |
-| description | the finding id, class (`held-finding`, `held-crash`, `held-hang` or `held-budget-expired`), driver, commit, seed, the time it was held and the one-line replay command |
+| description | the finding id, class (`held-finding`, `held-crash`, `held-hang` or `held-budget-expired`), driver, commit, seed, the time it was held and the one-line replay command, and, for a budget expiry, the expired wait's site |
 | package | ecosystem `other`, name `nife` |
 | `vulnerable_version_range` | `<= <commit>`, the commit the window ran at |
 | `patched_versions` | not set: no fix is known when a finding is filed; the publish milestone sets it |
@@ -188,6 +188,36 @@ driver was once spelled `NIFE_SYSCALL_FUZZ_SEEDS` and `seeded_syscalls`. The fil
 spelling in a replay line and builds the replay command from the pair the log used. A row with no
 replay line uses the current pair. A replay line naming another driver's variable is refused, and
 so is one naming a variable no driver uses.
+
+### The expired wait's site
+
+A budget expiry's advisory carries one more line, `- Expired wait: <site>`, so triage can tell a
+fuzz step's wait from a setup's or a wind-down's without opening the log. Every budget expiry reads
+the same in the class and the driver; the site is what the wait was doing when its ticks ran out.
+
+The site is taken from the first guest line in the log that holds `budget-expired:`, outside a
+thread dump. `wait_site` builds it in this order:
+
+1. take the text after that marker, and cut it at the first `(replay:`;
+2. remove a leading `seed <x>:` or `seed <x> step <n>:` clause;
+3. fold each innermost quoted string, bracketed list, braced Debug body and parenthesized group to
+   one placeholder;
+4. split on whitespace, and for each token drop any trailing `:`, `;`, `,` and `.`. Stop at the word
+   `seed`, at a token that ended a clause, or after 12 tokens. Keep a lowercase word, write `<n>` for
+   a number (hexadecimal or decimal) and `<value>` for anything else (a Debug name, a folded group, a
+   quoted string), and collapse a run of `<value>`;
+5. join what is left with single spaces. A line that yields nothing, and a log with no marker line,
+   give no site line at all.
+
+Two examples, from a log to its line:
+
+| `budget-expired:` message | site |
+|---|---|
+| `budget-expired: seed 0x5eed: fuzzer 2 never parked on its conductor channel: 2000 ms of the counter` | `fuzzer <n> never parked on its conductor channel` |
+| `budget-expired: teardown should have woken actor 1 with None (2000 ms of the counter)` | `teardown should have woken actor <n> with <value>` |
+
+The site goes in the advisory's private description and nowhere else: it is never printed, never in
+the ledger, and never part of the signature, so it changes no cause and what is filed stays the same.
 
 ### The ledger
 
@@ -213,7 +243,8 @@ one.
 
 ## What it never does
 
-- It never writes a seed, an input, a held log's name, a replay line or an advisory's text to
+- It never writes a seed, an input, a held log's name, a replay line, an expired wait's site or an
+  advisory's text to
   standard output, standard error, the journal or the ledger. Its lines name finding ids, ages, held class names,
   advisory ids, counts and HTTP statuses. A held log's name carries its window's first seed, so it is
   withheld too. Every line passes through a filter that replaces each seed, name and token the run
@@ -491,6 +522,10 @@ listing alone to avoid filing twice.
   words are two parked causes.
 - Words stay in a signature, Debug type and variant names included, so a wait site whose message
   prints `Some(Parked)` in one log and `None` in another is two causes.
+- The expired wait's site is cut from nife's `budget-expired:` messages by their shape: lowercase
+  words kept, a clause ended by `:` or `;`. A message reworded so that an input prints as a
+  lowercase word, or so that its site follows a clause, puts that word in the description or leaves
+  the site short. The description is private to the advisory, and the site never leaves it.
 - A change to the normalization re-keys the causes whose messages it touches. A filed finding still
   covers the cause of its own log while that log is held; a ledger cause line under the old key
   covers nothing new.
