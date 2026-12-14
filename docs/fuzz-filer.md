@@ -198,14 +198,17 @@ the same in the class and the driver; the site is what the wait was doing when i
 The site is taken from the first guest line in the log that holds `budget-expired:`, outside a
 thread dump. `wait_site` builds it in this order:
 
-1. take the text after that marker, and cut it at the first `(replay:`;
+1. take the text after that marker, drop any further marker that opens it, and cut it at the first
+   `(replay:`;
 2. remove a leading `seed <x>:` or `seed <x> step <n>:` clause;
 3. fold each innermost quoted string, bracketed list, braced Debug body and parenthesized group to
-   one placeholder;
+   one placeholder. A quoted string may hold escaped quotes, and what follows a quote or opening
+   bracket left unclosed after the fold is dropped;
 4. split on whitespace, and for each token drop any trailing `:`, `;`, `,` and `.`. Stop at the word
    `seed`, at a token that ended a clause, or after 12 tokens. Keep a lowercase word, write `<n>` for
-   a number (hexadecimal or decimal) and `<value>` for anything else (a Debug name, a folded group, a
-   quoted string), and collapse a run of `<value>`;
+   a number (hexadecimal or decimal) or a token of four or more letters from a to f, and `<value>`
+   for anything else (a Debug name, a folded group, a quoted string), and collapse a run of
+   `<value>`;
 5. join what is left with single spaces. A line that yields nothing, and a log with no marker line,
    give no site line at all.
 
@@ -523,9 +526,11 @@ listing alone to avoid filing twice.
 - Words stay in a signature, Debug type and variant names included, so a wait site whose message
   prints `Some(Parked)` in one log and `None` in another is two causes.
 - The expired wait's site is cut from nife's `budget-expired:` messages by their shape: lowercase
-  words kept, a clause ended by `:` or `;`. A message reworded so that an input prints as a
-  lowercase word, or so that its site follows a clause, puts that word in the description or leaves
-  the site short. The description is private to the advisory, and the site never leaves it.
+  words kept, a clause ended by `:` or `;`, a token of four or more letters from a to f written as a
+  number. A message reworded so that an input prints as a lowercase word outside quotes or
+  brackets, or so that its site follows a clause, puts that word in the description or leaves the
+  site short. A word such as `added` prints as `<n>`. The description is private to the advisory,
+  and the site never leaves it.
 - A change to the normalization re-keys the causes whose messages it touches. A filed finding still
   covers the cause of its own log while that log is held; a ledger cause line under the old key
   covers nothing new.
