@@ -5,7 +5,9 @@
 finding id's form, the package name `nife`, the range's form, the advisory's wording, the kinds, and
 the rules' actions and scopes, and `fuzz-host-install-rules` with its paths
 `/usr/local/sbin/fuzz-host-install-rules` and `/var/lib/fuzz-host-install-rules/` and its sudoers
-file name, and the description's `Expired wait:` line.*
+file name, the description's `Expired wait:` and `Quiet replay:` lines, the parked line's
+`quiet replays:` counts, the rule scope `replay-expired`, and the selftest's copy
+`tests/fuzz-windows-fixtures/example-rows.tsv`.*
 
 nife's continuous fuzz supervisor holds every window that is not clean: a `replay:` line (a
 shadow-model mismatch or an escape), a panic, a guest whose own tick budget ran out, or a guest that
@@ -79,14 +81,16 @@ never enters the message.
 |---|---|---|
 | `replay` | a `held-finding` (a `replay:` line) that is not budget expiry | yes |
 | `panic` | a `held-crash`, or a `held-hang` that panicked before its bound ran out | yes |
-| `budget` | a `held-budget-expired` row (the guest's tick budget ran out), or any other class whose message is the seeded drivers' tick budget giving up (the text of nife's `EveryCoreTickBudget`, for rows written before that class existed) | parked |
+| `budget` | a `held-budget-expired` row (the guest's tick budget ran out), or any other class whose message is the seeded drivers' tick budget giving up (the text of nife's `EveryCoreTickBudget`, for rows written before that class existed) | parked (a `file` rule of scope `replay-expired` files a cause from a log whose quiet replay expired again; its advisory then covers the cause's other logs) |
 | `hang` | a `held-hang` with no panic and no replay line | parked |
 
 A parked cause is never filed on its own. A guest that runs out its bound with no panic, and a wait
 that ran out of ticks, are as likely the host as the kernel, and a hang's last line is a weak
 signature. Each run prints every parked cause by signature, kind and count, and the logs stay in
 the held directory, so the daily report keeps counting them, until a person writes a rule: `file`
-to file it, or `suppress` to set it aside.
+to file it (for a budget expiry, scope `replay-expired` files a cause from a log whose quiet replay
+expired again, and the cause's other logs are then covered by its advisory;
+[The quiet replay's verdict](#the-quiet-replays-verdict)), or `suppress` to set it aside.
 
 ### Joining a log to its row
 
@@ -94,19 +98,67 @@ A held log is named `<YYYYMMDDTHHMMSSZ>-<first seed>.log`, the UTC time its wind
 first seed. Its row is a line of `windows.tsv` of eight tab-separated fields (`utc`, `driver`,
 `slot`, `first`, `ran`, `ms`, `status`, `commit`) whose `first` equals the name's seed and whose
 `status` is a `held-` class. Two windows can share a first seed when two slots' seed ranges meet.
-When the rows of a seed disagree on driver, commit or class, the time decides: a row is written
+The time decides which row is the log's: a row is written
 when its window ends, and its `ms` counts from just after the log is named, so the log's own row is
 the one whose `utc` less its `ms` lies from 0 to 60 seconds after the time in the log's name (0 to
 2 seconds on the fuzz host). The filer refuses a log when:
 
-- no such row exists (`windows.tsv holds no held row for it`): the row was never written, was
-  removed, or `windows.tsv` was replaced or truncated since the log was held;
+- no row of its seed exists
+  (`windows.tsv holds no held row for it`): the row was never written, was removed, or
+  `windows.tsv` was replaced or truncated since the log was held;
+- its seed's rows agree and none of them started when the log did
+  (`windows.tsv holds no held row that started when its log did`): its own row was never written,
+  and the rows are of a later window with the same first seed, such as one held again after a
+  restart;
 - its rows disagree on driver, commit or class and none of them started when the log did
   (`windows.tsv holds conflicting held rows for it, and none of them started when its log did`),
   or more than one did and those disagree (`windows.tsv holds conflicting held rows for it`);
 - its row's class is not one this filer knows (`held-finding`, `held-crash`, `held-hang`,
   `held-budget-expired`), which means the supervisor is newer than the installed filer;
-- its log and its row name different windows, or its replay line does not fit its row.
+- its log and its row name different windows, or its replay line does not fit its row;
+- it is a held budget expiry that a quiet replay's verdict names, and the verdict cannot stand
+  ([The quiet replay's verdict](#the-quiet-replays-verdict)).
+
+A held log does not name its commit, so the filer cannot compare the log's commit with the row's;
+the start time is the check it has.
+
+### The quiet replay's verdict
+
+nife's supervisor replays each `held-budget-expired` window once on a quiet host, at the held
+window's commit, and writes the verdict to `windows.tsv` as a row of its own. It has the same
+eight fields. Its `slot` is `quiet-replay`, its `status` is one of three verdicts, and its
+`driver`, `first` and `commit` are the held row's own, which is how it names the window it
+judges; its `utc`, `ran` and `ms` are the replay's. nife's `helpers/fuzz_windows.py` defines the
+row. `tests/fuzz-windows-fixtures/example-rows.tsv` here is a byte-for-byte copy of its example
+rows from nifeos/nife@edf588eb6b94, and the selftest reads it. A change to nife's example rows
+reaches the copy in a pull request here that cites the landed nife commit.
+
+| verdict | meaning |
+|---|---|
+| `replay-expired` | the wait ran out its budget again on a quiet host |
+| `replay-clean` | the replay finished, or ended with no budget expiry |
+| `replay-unconfirmed` | the host was never quiet within its tries, or the replay could not build |
+
+A verdict files nothing by itself: the cause stays parked. A `file` rule of scope
+`replay-expired` files a cause whose logs include one with that verdict, from that log; until
+then the cause stays parked, and once filed its advisory covers the cause's other logs, whatever
+their verdicts. A `file` rule of scope `any` files them all; a suppression wins over both. A
+verdict counts only for a `held-budget-expired` row. Each run's line for a parked
+held-budget-expired cause counts its logs' verdicts (`quiet replays: <n> expired, <n> clean,
+<n> unconfirmed, <n> none`), and an advisory for a log with a verdict names it
+(`- Quiet replay:`). The filer reads a line as a verdict only when every field is well formed,
+and skips any other line in the `quiet-replay` slot.
+
+The filer refuses a held budget expiry that a verdict names when:
+
+- the verdict is not one of the three (`its quiet replay's verdict <verdict> is not one this
+  filer knows; install a filer that knows it`), which means the supervisor is newer than the
+  installed filer;
+- its verdict rows disagree (`windows.tsv holds conflicting quiet replay verdicts for it`);
+- more than one held budget expiry has its driver, first seed and commit, so the verdict cannot
+  say which window it judged (`windows.tsv holds more than one held row its quiet replay's
+  verdict could name`);
+- the verdict is older than its row (`its quiet replay's verdict is older than its window`).
 
 ### Rules
 
@@ -131,7 +183,8 @@ fields separated by tabs:
   finding carrying the signature) refuses the run, as any unreadable rule does.
 - The scope says which logs of the signature the rule covers: `started-before=<UTC>` (logs whose
   window started before then, read from the log's name), or `commits=<commit>[,<commit>...]` (logs
-  whose window ran at one of them, read from `windows.tsv`). `file` may also say `any`. A
+  whose window ran at one of them, read from `windows.tsv`). `file` may also say `any`, or
+  `replay-expired` (the logs whose quiet replay expired again). A
   suppression or an archive cannot: it always ends, so a log of the same signature from a later window is a new
   cause. For a false positive, `started-before=` is the time the host took the fix, and a later log
   of that shape is filed, because it is not the false positive.
@@ -165,7 +218,7 @@ To bring an archived log back, move it back into `state/held/` and drop the rule
 | field | value |
 |---|---|
 | summary | `Held fuzz finding <id> (<class>, <driver> driver)`; no seed |
-| description | the finding id, class (`held-finding`, `held-crash`, `held-hang` or `held-budget-expired`), driver, commit, seed, the time it was held and the one-line replay command, and, for a budget expiry, the expired wait's site |
+| description | the finding id, class (`held-finding`, `held-crash`, `held-hang` or `held-budget-expired`), driver, commit, seed, the time it was held and the one-line replay command, and, for a budget expiry, the expired wait's site, and, for a log a quiet replay's verdict names, the verdict |
 | package | ecosystem `other`, name `nife` |
 | `vulnerable_version_range` | `<= <commit>`, the commit the window ran at |
 | `patched_versions` | not set: no fix is known when a finding is filed; the publish milestone sets it |
@@ -531,6 +584,13 @@ listing alone to avoid filing twice.
   brackets, or so that its site follows a clause, puts that word in the description or leaves the
   site short. A word such as `added` prints as `<n>`. The description is private to the advisory,
   and the site never leaves it.
+- A held log names no commit, so a log is joined to its row by first seed and start time, never by
+  commit: a log is refused unless a row of its seed started when it did, within ROW_START_SLACK.
+  Joining by commit waits for the supervisor to write the commit into the log.
+- The verdict row's checks and words are copies of nife's `helpers/fuzz_windows.py`, held to a copy
+  of nife's example rows in the selftest, which a pull request here refreshes when nife's copy
+  changes; until then a reworded verdict is refused by name. Verdict rows that disagree are
+  refused, so a window replayed twice with two verdicts needs a person.
 - A change to the normalization re-keys the causes whose messages it touches. A filed finding still
   covers the cause of its own log while that log is held; a ledger cause line under the old key
   covers nothing new.
