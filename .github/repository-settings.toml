@@ -1,0 +1,2 @@
+profile = "not-rust"
+description = "Tooling for the continuous fuzz host"
