@@ -66,7 +66,7 @@ below is ruled.
 1. **A narrow sudo rule and a token on standard output (chosen).** The token exists only when a
    lane asks for it, travels on a pipe to that lane, and is held by nothing afterwards. sudo
    records each request in the system log with the account and the command, so there is a trace of
-   when tokens were taken. It needs no daemon, so it works on Linux. It costs a
+   when tokens were taken. It needs no daemon. It costs a
    root code path that the lane account can start: the helper runs Python with `-IS`, takes no
    argument the rule does not fix, and clears its environment. It is also the one place a
    `fuzz-host` helper puts a secret on standard output, which the repository's rules otherwise
@@ -100,6 +100,9 @@ rights, or a cached sudo credential, can read the key directly. Run lanes under 
 other sudo rule.
 
 ## Install, for a person with root on the machine that launches fix lanes
+
+The machine must run Linux: the helper reads Linux's extended attributes to check the key for a
+POSIX ACL.
 
 Do this after `fuzz-token` itself merges, and before the key is placed. Fetch this repository into
 your own account and review the commit you install.
