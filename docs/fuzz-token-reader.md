@@ -66,7 +66,7 @@ below is ruled.
 1. **A narrow sudo rule and a token on standard output (chosen).** The token exists only when a
    lane asks for it, travels on a pipe to that lane, and is held by nothing afterwards. sudo
    records each request in the system log with the account and the command, so there is a trace of
-   when tokens were taken. It needs no daemon, so it works the same on Linux and macOS. It costs a
+   when tokens were taken. It needs no daemon. It costs a
    root code path that the lane account can start: the helper runs Python with `-IS`, takes no
    argument the rule does not fix, and clears its environment. It is also the one place a
    `fuzz-host` helper puts a secret on standard output, which the repository's rules otherwise
@@ -75,8 +75,8 @@ below is ruled.
    reader --reader <account> --group fuzz-token-reader`, the fuzz host's own channel, and it works
    today with no new code. No sudo rule and no secret on standard output. But the token exists all
    the time, whether or not a fix lane is running, so any process of the lane account can read every
-   advisory at any hour, and nothing records who read the file. It also needs systemd, or a launchd
-   job that no one has written, on the machine that launches lanes.
+   advisory at any hour, and nothing records who read the file. It also needs systemd on the machine
+   that launches lanes.
 3. **A root service on a local socket.** A daemon holds the key and answers a request on a Unix
    socket whose permissions admit the lane account. It gives on-demand tokens like the sudo rule,
    with the caller's uid from the socket. It is a long-running root process with a parser facing an
@@ -101,6 +101,9 @@ other sudo rule.
 
 ## Install, for a person with root on the machine that launches fix lanes
 
+The machine must run Linux: the helper reads Linux's extended attributes to check the key for a
+POSIX ACL.
+
 Do this after `fuzz-token` itself merges, and before the key is placed. Fetch this repository into
 your own account and review the commit you install.
 
@@ -119,8 +122,7 @@ the loopback address, never to GitHub. Run it as yourself, not as root.
 The helper runs as root on request of the lane account, so the account must not be able to replace
 it. `/usr/local/sbin` and each directory above it must be owned by root and writable by no one else:
 `ls -ld /usr /usr/local /usr/local/sbin` shows `root` as owner and no `w` in the group or other
-columns. On a macOS host where a package manager made `/usr/local` its user's, install the helper
-somewhere root owns instead, and use that path in the rule below.
+columns.
 
 ### Place the key
 
@@ -132,7 +134,7 @@ somewhere root owns instead, and use that path in the rule below.
    ```sh
    sudo install -o root -g 0 -m 0400 ~/Downloads/nife-fuzz-reader.<date>.private-key.pem \
        /etc/nife-fuzz-reader/nife-fuzz-reader.private-key.pem
-   rm -P ~/Downloads/nife-fuzz-reader.<date>.private-key.pem   # macOS; on Linux: shred -u
+   shred -u ~/Downloads/nife-fuzz-reader.<date>.private-key.pem
    ```
 
    Empty the trash if the browser or a file manager put a copy there.
@@ -162,8 +164,8 @@ Defaults!/usr/local/sbin/fuzz-token !log_output, !log_input
 
 A rule that lists arguments matches those arguments exactly, so the account can run `issue reader`
 and no other form: not `mint`, not `check`, not another profile, not a flag. The second line keeps
-classic sudo's input and output logging, where a host turns it on, from recording the token; macOS
-and most Linux distributions ship classic sudo. sudo-rs, the default on recent Ubuntu, has no such
+classic sudo's input and output logging, where a host turns it on, from recording the token; most
+Linux distributions ship classic sudo. sudo-rs, the default on recent Ubuntu, has no such
 logging and refuses the setting as unknown, so leave that line out there. `visudo` refuses a file
 with a syntax error, which is how you find out which one you have. Do not widen the rule with a
 wildcard.
@@ -197,7 +199,7 @@ set them back to Repository security advisories, Read-only, on the App's setting
 To update, review the new commit and repeat the `checkout`, `script/test` and the `install` of
 `bin/fuzz-token`. To stop issuing tokens, `sudo rm /etc/sudoers.d/fuzz-token-reader`; a token
 already issued lapses within the hour. Suspending the App's installation stops every token at once.
-To retire the key, delete it on the App's settings page and `sudo rm -P` (or `shred -u`) the file.
+To retire the key, delete it on the App's settings page and `sudo shred -u` the file.
 
 ## BUGS
 
@@ -210,12 +212,6 @@ To retire the key, delete it on the App's settings page and `sudo rm -P` (or `sh
   pipe, not a pseudo-terminal, for standard output when the caller's standard output is a pipe.
   If a sudo gave it a terminal, `issue` would refuse every request and the channel would not work
   until the rule or the helper changed.
-- Nothing has run the helper on macOS. It needs `/usr/bin/python3` (the Command Line Tools provide
-  it) and `/usr/bin/openssl`, which is LibreSSL there; the selftest has run only on Linux.
-- The POSIX ACL check reads Linux's `system.posix_acl_*` attributes. macOS keeps its ACLs where
-  `listxattr` does not show them, so on macOS the helper cannot see an ACL on the key or its
-  directory: check with `ls -lde /etc/nife-fuzz-reader` and `sudo ls -le` on the key that no ACL
-  line follows.
 - Any lane on the machine can take a reader token, since every lane runs as one account, and the
   token reads every advisory on nifeos/nife (see above).
 - A lane can ask as often as it likes. Each request mints a new token, and GitHub's rate limit on
